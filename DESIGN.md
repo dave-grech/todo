@@ -1,0 +1,67 @@
+# Design
+
+## Overview
+
+A quiet single column on soft warm-gray paper. One raised surface (the composer) at the top, a list that files itself by deadline below, and one raised card when a task is open. Native Mac type, one yellow accent, color only where something is late or high priority. Follows the Mac's light/dark setting until a mode is picked with the header toggle; toggling back to the Mac's own mode returns to following it.
+
+## Colors
+
+Restrained. Neutrals carry a faint warm tint (hue 90, chroma 0.003 to 0.014). One accent, golden yellow, used as a fill for the primary button, checked boxes and selected chips, always with dark text on top. Yellow is never used for text: anything that reads (selected chip labels, links, the filter bar) uses deep amber `--accent-ink`, and focus rings use `--focus`. Coral is reserved for overdue dates and High priority. "Waiting on client" stays neutral.
+
+| Token | Light | Dark | Use |
+| --- | --- | --- | --- |
+| `--bg` | `oklch(0.972 0.006 90)` | `oklch(0.195 0.008 90)` | Page |
+| `--surface` | `oklch(0.993 0.003 90)` | `oklch(0.235 0.01 90)` | Composer, open card |
+| `--ink` | `oklch(0.25 0.014 90)` | `oklch(0.93 0.008 90)` | Primary text |
+| `--ink-2` | `oklch(0.5 0.014 90)` | `oklch(0.72 0.012 90)` | Secondary text, placeholders (5.5:1) |
+| `--line` | `oklch(0.905 0.008 90)` | `oklch(0.3 0.01 90)` | Hairlines |
+| `--line-strong` | `oklch(0.63 0.012 90)` | `oklch(0.54 0.012 90)` | Checkbox ring (3.2:1) |
+| `--accent` | `oklch(0.84 0.155 90)` | `oklch(0.86 0.15 93)` | Primary button, checked box (#f2c53a) |
+| `--on-accent` | `oklch(0.25 0.03 85)` | `oklch(0.22 0.03 85)` | Text and checkmark on yellow (9.8:1) |
+| `--accent-strong` | `oklch(0.64 0.13 78)` | same as accent | Plus icon, checkbox hover and checked ring |
+| `--accent-ink` | `oklch(0.47 0.09 78)` | `oklch(0.87 0.13 93)` | Amber text on paper or soft yellow (6.0:1+) |
+| `--accent-soft` | `oklch(0.95 0.06 95)` | `oklch(0.32 0.05 92)` | Selected chip, filter bar, new-task flash |
+| `--focus` | `oklch(0.6 0.12 76)` | `oklch(0.86 0.15 93)` | Focus rings (3.7:1) |
+| `--late` | `oklch(0.52 0.165 32)` | `oklch(0.75 0.13 32)` | Overdue, High priority |
+
+Favicon: `#f2c53a` tile with a dark mark and the due-today count; `#b43722` tile with a light mark when anything is overdue.
+
+## Typography
+
+System font stack (SF Pro on Mac). One family, weights 400 / 500 / 550 / 600.
+
+| Role | Size | Weight |
+| --- | --- | --- |
+| Date heading | 1.75rem, -0.02em | 600 |
+| Empty-state heading | 1.25rem | 600 |
+| Task title, composer | 1rem / 1.0625rem | 400 (550 when open) |
+| Meta, chips, buttons, group heads | 0.875rem | 400 to 600 |
+| Footer | 0.8125rem | 400 |
+
+Dates and counts use tabular numerals.
+
+## Elevation
+
+Light: `--shadow-sm` on the composer at rest, `--shadow-md` when it is open and on the open task card. Dark: no resting shadow; surfaces step up in lightness instead.
+
+## Components
+
+- **Composer:** 16px radius surface. Title line with a plus icon and an `N` key hint; a second line (client, deadline chips, priority segmented control) slides open on focus.
+- **Task row:** no card, no divider. 20px circular checkbox, title, right-aligned meta (client link, date, priority bars). Hover tints the row.
+- **Open task:** the row becomes a raised card in place: editable title, notes (links inside become chips), the same controls as the composer, then Waiting on client / Delete / Close.
+- **Priority bars:** three rising bars, filled count = level, coral at High. Always paired with a text label for screen readers and a tooltip.
+- **Chips:** 32px tall, no border at rest, accent-soft when pressed.
+- **Clocks:** Malta (Europe/Malta) and North Carolina (America/New_York) at the top right of the header: city in 0.8125rem secondary text above the time in 1.25rem/500 tabular numerals. A short weekday appears beside a time only when that place is on a different day from the computer. Hover shows the full date and the gap from local time. Updates on the minute and on tab focus. On phones the clocks drop below the date.
+- **Theme toggle:** 36px icon button at the top right of the header, moon in light mode, sun in dark. Theme is set before first paint from `todo.prefs.v1` (no flash), and switches with a View Transitions crossfade.
+- **Toast:** dark pill at the bottom center with one action (Undo, Show all).
+
+## Motion
+
+140 to 280ms, `cubic-bezier(0.25, 1, 0.5, 1)`. Rows slide to their new place when the list reorders (FLIP via the Web Animations API). Checkmarks draw in. A new task flashes accent-soft once. Everything collapses to instant under reduced motion.
+
+## Do's and Don'ts
+
+- Do keep color for lateness and High priority only.
+- Do edit in place; never open a modal.
+- Don't add views, tags, projects or settings.
+- Don't use side-stripe borders, gradient text, or em dashes in copy.
