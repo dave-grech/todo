@@ -1,0 +1,21 @@
+name = "todo-morning"
+main = "src/index.js"
+compatibility_date = "2026-11-20"
+workers_dev = true
+preview_urls = false
+
+# Every 15 minutes, so the send lands on the local hour even in time zones with
+# a 30 or 45 minute offset. The worker sends only at SEND_HOUR where the computer is.
+[triggers]
+crons = ["*/15 * * * *"]
+
+[[kv_namespaces]]
+binding = "TODO"
+id = "61229264b0dd4ef886b114634509009d"
+
+[vars]
+SEND_HOUR = "8"
+ALLOWED_ORIGINS = "https://dave-grech.github.io,http://localhost:4380"
+
+[observability]
+enabled = true

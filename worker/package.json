@@ -1,0 +1,14 @@
+{
+  "name": "todo-morning",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --test-scheduled",
+    "deploy": "wrangler deploy",
+    "test": "node test/summary.test.mjs",
+    "link": "node scripts/connect-link.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "4.168.0"
+  }
+}

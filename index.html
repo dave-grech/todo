@@ -133,7 +133,8 @@ svg { display: block; flex: none; }
 .page {
   max-width: 52rem;
   margin: 0 auto;
-  padding: 4.5rem var(--space-5) var(--space-6);
+  /* Bottom room for the toast, so it never covers the footer's buttons. */
+  padding: 4.5rem var(--space-5) calc(var(--space-5) + 3rem + var(--space-4));
 }
 
 /* ---------- Header ---------- */
@@ -696,6 +697,8 @@ svg { display: block; flex: none; }
   color: var(--ink-2);
 }
 .foot p { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); }
+.foot-main { display: grid; gap: var(--space-2); }
+.foot #phone-row[hidden] { display: none; }
 .foot .linkish {
   color: var(--ink-2);
   text-decoration: underline;
@@ -760,7 +763,7 @@ svg { display: block; flex: none; }
 
 /* ---------- Small screens ---------- */
 @media (max-width: 600px) {
-  .page { padding: var(--space-6) var(--space-4) var(--space-5); }
+  .page { padding: var(--space-6) var(--space-4) calc(var(--space-5) + 3rem + var(--space-4)); }
   .top {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas: "text toggle" "clocks clocks";
@@ -839,11 +842,17 @@ svg { display: block; flex: none; }
   <main class="list" id="list" aria-label="Tasks"></main>
 
   <footer class="foot">
-    <p>
-      <span id="saved-label">Saved in this browser</span>
-      <button type="button" class="linkish" id="backup-btn">Back up</button>
-      <button type="button" class="linkish" id="restore-btn">Restore</button>
-    </p>
+    <div class="foot-main">
+      <p>
+        <span id="saved-label">Saved in this browser</span>
+        <button type="button" class="linkish" id="backup-btn">Back up</button>
+        <button type="button" class="linkish" id="restore-btn">Restore</button>
+      </p>
+      <p id="phone-row" hidden>
+        <span id="phone-label">Phone summary on</span>
+        <button type="button" class="linkish" id="phone-off">Turn off</button>
+      </p>
+    </div>
     <p class="shortcuts" aria-label="Keyboard shortcuts">
       <span><span class="kbd">N</span> new task</span>
       <span><span class="kbd">&uarr;</span><span class="kbd">&darr;</span> move</span>
@@ -866,6 +875,7 @@ svg { display: block; flex: none; }
   /* ================= Storage keys ================= */
   const STORE_KEY = 'todo.v1';
   const PREFS_KEY = 'todo.prefs.v1';
+  const SYNC_KEY = 'todo.sync.v1';
   const DAY = 86400000;
 
   /* ================= DOM helpers ================= */
@@ -1037,6 +1047,7 @@ svg { display: block; flex: none; }
     if (!storageOk) return;
     try {
       localStorage.setItem(STORE_KEY, JSON.stringify({ version: 1, tasks: state.tasks }));
+      queueSync();
     } catch (e) {
       showNotice("Your last change couldn't be saved because this browser's storage is full or blocked. Download a backup before closing the tab.");
     }
@@ -1765,7 +1776,7 @@ svg { display: block; flex: none; }
       toastEl.append(h('span', { class: 'toast-pad', 'aria-hidden': 'true' }));
     }
     toastEl.classList.add('is-visible');
-    toastDuration = action ? 7000 : 3200;
+    toastDuration = action ? (action.duration || 7000) : 3200;
     toastTimer = setTimeout(hideToast, toastDuration);
   }
   function hideToast() {
@@ -1783,7 +1794,9 @@ svg { display: block; flex: none; }
     if (hadFocus || !a || a === document.body || toastEl.contains(a)) {
       const el = isShown(target) ? target : titleInput;
       el.focus({ preventScroll: true });
-      if (el !== titleInput) el.closest('.task').scrollIntoView({ block: 'nearest' });
+      const row = el !== titleInput && el.closest('.task');
+      if (row) row.scrollIntoView({ block: 'nearest' });
+      else if (el !== titleInput) el.scrollIntoView({ block: 'nearest' });
     }
   }
   toastEl.addEventListener('mouseenter', () => clearTimeout(toastTimer));
@@ -1956,7 +1969,7 @@ svg { display: block; flex: none; }
     if (e.defaultPrevented || e.isComposing) return;
     const typing = isTyping(e.target);
 
-    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && !typing && toastAction) {
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && !typing && toastAction && toastAction.label === 'Undo') {
       e.preventDefault();
       runToastAction();
       return;
@@ -2043,10 +2056,16 @@ svg { display: block; flex: none; }
   });
 
   /* ================= Keeping a pinned tab fresh ================= */
+  const currentTz = () => Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  let lastTz = currentTz();
   function checkDay() {
+    // A new time zone (travel) moves the phone summary's send hour with it.
+    const tz = currentTz();
+    if (tz !== lastTz) { lastTz = tz; queueSync(); }
     const k = todayKey();
     if (k === ui.day) return;
     ui.day = k;
+    queueSync();
     renderHeader();
     renderList();
     updateSavedLabel();
@@ -2071,6 +2090,8 @@ svg { display: block; flex: none; }
       refreshClients();
       renderHeader();
       renderList();
+    } else if (e.key === SYNC_KEY) {
+      renderPhone();
     } else if (e.key === PREFS_KEY) {
       prefs = loadPrefs();
       applyTheme(false);
@@ -2172,6 +2193,267 @@ svg { display: block; flex: none; }
     if (!document.hidden && document.documentElement.getAttribute('data-theme') !== effectiveTheme()) applyTheme(false);
   });
 
+  /* ================= Phone summary ================= */
+  // Optional. Opening a connect link (#connect=...) stores the address and key of
+  // a small Cloudflare Worker (see worker/). From then on, open tasks that have a
+  // deadline are copied there whenever they change (and once a day regardless),
+  // and each morning it sends the day's list to the phone. Notes never leave this
+  // browser.
+  const sync = { timer: null, retry: 0, busy: null, again: false, stopping: false };
+  const phoneRow = $('#phone-row');
+  const phoneLabel = $('#phone-label');
+  const phoneOff = $('#phone-off');
+  const hostOf = u => { try { return new URL(u).host; } catch (e) { return String(u); } };
+
+  // A setting marked "off" is mid Turn off: every tab treats it as gone, so none
+  // of them sends a copy after the delete. The mark lapses after a minute, so a
+  // tab closed mid Turn off comes back connected rather than stuck.
+  function readSync() {
+    try {
+      const s = JSON.parse(localStorage.getItem(SYNC_KEY) || 'null');
+      if (!s || typeof s.url !== 'string' || !/^https?:\/\//.test(s.url) || typeof s.key !== 'string' || !s.key) return null;
+      if (s.off) {
+        if (Date.now() - s.off < 60000) return null;
+        delete s.off;
+      }
+      return s;
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+  function writeSync(s) {
+    try {
+      if (s) localStorage.setItem(SYNC_KEY, JSON.stringify(s));
+      else localStorage.removeItem(SYNC_KEY);
+    } catch (e) { /* ignore */ }
+  }
+  // Merge into the stored settings, unless another tab turned the summary off meanwhile.
+  function patchSync(key, fields) {
+    const s = readSync();
+    if (s && s.key === key) writeSync({ ...s, ...fields });
+  }
+
+  function syncBody() {
+    return JSON.stringify({
+      v: 1,
+      tz: Intl.DateTimeFormat().resolvedOptions().timeZone || null,
+      lang: locale,
+      waiting: state.tasks.filter(t => !t.done && t.waiting).length,
+      tasks: state.tasks.filter(t => !t.done && !t.waiting && t.due).sort(byUrgency)
+        .map(t => ({ t: t.title, c: t.client, d: t.due, p: t.priority }))
+    });
+  }
+  // Short fingerprint of the copy last sent, so an unchanged list isn't sent again.
+  function fingerprint(str) {
+    let x = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) { x ^= str.charCodeAt(i); x = Math.imul(x, 0x01000193); }
+    return `${(x >>> 0).toString(36)}.${str.length}`;
+  }
+  // Each browser has its own id; the one that connected last (claim) owns the
+  // Worker's copy, so an old browser left open can't overwrite it.
+  const syncHeaders = (s, claim) => ({
+    authorization: `Bearer ${s.key}`,
+    'x-todo-browser': s.cid || '',
+    ...(claim ? { 'x-todo-claim': '1' } : {})
+  });
+  const syncInit = (s, extra, claim) => ({
+    method: 'PUT',
+    headers: { ...syncHeaders(s, claim), 'content-type': 'application/json' },
+    ...extra
+  });
+  const deleteCopy = s => fetch(`${s.url}/tasks`, { method: 'DELETE', headers: syncHeaders(s) });
+
+  function queueSync(delay = 2000) {
+    if (sync.stopping || !readSync()) return;
+    clearTimeout(sync.timer);
+    sync.timer = setTimeout(pushSync, delay);
+  }
+
+  async function pushSync(force) {
+    if (sync.stopping) return readSync();
+    clearTimeout(sync.timer);
+    sync.timer = null;
+    let s = readSync();
+    if (!s) { renderPhone(); return null; }
+    if (sync.busy) { sync.again = true; return s; }
+    if (!s.cid) { patchSync(s.key, { cid: uid() }); s = readSync() || s; }
+    const body = syncBody();
+    const fp = fingerprint(body);
+    const today = todayKey();
+    // An unchanged list is skipped, except for one check-in a day: that keeps the
+    // Worker's copy fresh (it pauses a copy nobody refreshes) and picks up a new
+    // send hour. A rejected key, or a summary moved to another browser, won't fix
+    // itself; that waits for a connect link.
+    if (force !== true && (s.error === 'key' || s.error === 'moved' || (s.fp === fp && !s.error && s.checkedOn === today))) { renderPhone(); return s; }
+    let status = 0;
+    let info = null;
+    sync.busy = fetch(`${s.url}/tasks`, syncInit(s, { body }, force === true))
+      .then(async res => { status = res.status; if (res.ok) info = await res.json().catch(() => ({})); })
+      .catch(() => {});
+    await sync.busy;
+    sync.busy = null;
+    if (info) {
+      patchSync(s.key, { fp, hour: Number.isInteger(info.hour) ? info.hour : s.hour, error: null, checkedOn: today });
+      sync.retry = 0;
+    } else {
+      const rejected = status === 401 || status === 403 || status === 409;
+      patchSync(s.key, { fp: null, error: status === 409 ? 'moved' : rejected ? 'key' : 'offline' });
+      if (!rejected && !sync.stopping) {
+        clearTimeout(sync.timer);
+        sync.timer = setTimeout(pushSync, [30, 120, 600, 1800][Math.min(sync.retry++, 3)] * 1000);
+      }
+    }
+    renderPhone();
+    if (sync.again && !sync.stopping) { sync.again = false; pushSync(); }
+    return readSync();
+  }
+
+  const fmtHour = new Intl.DateTimeFormat(locale, { hour: uses24h ? '2-digit' : 'numeric', minute: '2-digit' });
+  const hourLabel = hr => fmtHour.format(new Date(2000, 0, 1, hr, 0));
+
+  function renderPhone() {
+    const s = readSync();
+    phoneRow.hidden = !s;
+    if (!s) return;
+    const at = Number.isInteger(s.hour) ? `Phone summary every morning at ${hourLabel(s.hour)}` : 'Phone summary on';
+    phoneLabel.textContent = s.error === 'key' ? 'Phone summary: connect link not accepted'
+      : s.error === 'moved' ? 'Phone summary moved to another browser'
+      : s.error === 'offline' ? `${at} · Not synced yet`
+      : at;
+  }
+
+  function forgetSync(focusRestore) {
+    clearTimeout(sync.timer);
+    sync.timer = null;
+    writeSync(null);
+    renderPhone();
+    if (focusRestore) $('#restore-btn').focus();
+  }
+
+  phoneOff.addEventListener('click', async () => {
+    const s = readSync();
+    if (!s || sync.stopping) { renderPhone(); return; }
+    const hadFocus = document.activeElement === phoneOff;
+    sync.stopping = true;
+    clearTimeout(sync.timer);
+    sync.timer = null;
+    writeSync({ ...s, off: Date.now() });
+    // aria-disabled rather than disabled, so keyboard focus stays on the button meanwhile.
+    phoneOff.setAttribute('aria-disabled', 'true');
+    let status = 0;
+    try {
+      if (sync.busy) await sync.busy; // let a copy already on its way land, then delete it
+      status = (await deleteCopy(s)).status;
+    } catch (e) { /* unreachable */ }
+    sync.stopping = false;
+    phoneOff.removeAttribute('aria-disabled');
+    // Only move focus if it's still where the user left it.
+    const a = document.activeElement;
+    const keepFocus = hadFocus && (!a || a === document.body || a === phoneOff);
+
+    if (status >= 200 && status < 300) {
+      forgetSync(keepFocus);
+      toast('Phone summary off. Its copy of your tasks was deleted.', {
+        label: 'Undo',
+        fn: () => {
+          writeSync({ url: s.url, key: s.key, cid: s.cid, hour: s.hour });
+          renderPhone();
+          pushSync(true);
+          return phoneOff;
+        }
+      });
+    } else if (status === 409) {
+      forgetSync(keepFocus);
+      toast('Removed from this browser. The phone summary now runs from your other browser.');
+    } else if (status === 401 || status === 403) {
+      forgetSync(keepFocus);
+      toast("Phone summary off here. Its copy couldn't be deleted, so it pauses by itself within a week.");
+    } else {
+      writeSync(s);
+      renderPhone();
+      pushSync(); // re-arm the edit or retry that Turn off cancelled
+      if (!navigator.onLine) {
+        toast("You're offline, so the phone summary can't be turned off yet. Try again when you're back online.");
+      } else {
+        toast("Couldn't reach the phone summary. Remove it from this browser anyway?", {
+          label: 'Remove',
+          duration: 12000,
+          fn: () => {
+            forgetSync(false);
+            toast('Removed from this browser. If the summary is still running, it pauses by itself within a week.');
+            return null;
+          }
+        });
+      }
+    }
+  });
+
+  // A connect link carries the Worker's address and key in the part of the URL
+  // after "#", which the browser never sends to GitHub. It only takes effect
+  // after pressing Connect (a click, never Cmd+Z), so a link from someone else
+  // can't quietly copy tasks.
+  function readConnectLink() {
+    const m = /^#connect=([A-Za-z0-9_-]+)$/.exec(location.hash);
+    if (!m) return false;
+    history.replaceState(null, '', location.pathname + location.search);
+    let cfg = null;
+    try {
+      const b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
+      const o = JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)));
+      const url = new URL(o.u);
+      const local = url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname);
+      if ((url.protocol === 'https:' || local) && typeof o.k === 'string' && o.k.length >= 16) {
+        cfg = { url: url.origin, key: o.k };
+      }
+    } catch (e) { /* fall through */ }
+    if (!cfg) {
+      toast("That connect link isn't complete. Copy the whole link and open it again.");
+      return true;
+    }
+    const cur = readSync();
+    const same = cur && cur.url === cfg.url && cur.key === cfg.key;
+    if (same && !cur.error) {
+      toast('The phone summary is already connected.');
+      return true;
+    }
+    const host = hostOf(cfg.url);
+    const question = !cur ? `Send your open tasks to ${host} for a morning summary on your phone?`
+      : same ? `Connect your morning summary at ${host} again?`
+      : hostOf(cur.url) === host ? `Update the key for your morning summary at ${host}?`
+      : `Move your morning summary from ${hostOf(cur.url)} to ${host}?`;
+    toast(question, {
+      label: 'Connect',
+      duration: 20000,
+      fn: () => {
+        // The old Worker shouldn't keep sending a copy nobody updates.
+        if (cur && cur.url !== cfg.url) deleteCopy(cur).catch(() => {});
+        writeSync({ ...cfg, cid: (cur && cur.cid) || uid() });
+        renderPhone();
+        pushSync(true).then(s => {
+          if (!s) return;
+          if (s.error === 'key') toast("That connect link wasn't accepted. It may be an old one.");
+          else if (s.error && !navigator.onLine) toast('Phone summary on. It will sync when this computer is back online.');
+          else if (s.error) toast(`Couldn't reach ${host}. Check the Worker address in the connect link.`);
+          else if (Number.isInteger(s.hour)) toast(`Phone summary on. Your day's tasks arrive at ${hourLabel(s.hour)}.`);
+          else toast('Phone summary on.');
+        });
+        return null;
+      }
+    });
+    return true;
+  }
+
+  window.addEventListener('hashchange', readConnectLink);
+  window.addEventListener('online', () => pushSync());
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && readSync()) pushSync(); });
+  // Closing the tab right after an edit: send what's pending without waiting.
+  window.addEventListener('pagehide', () => {
+    const s = sync.timer && !sync.stopping && readSync();
+    if (!s) return;
+    const body = syncBody();
+    if (s.fp === fingerprint(body)) return;
+    try { fetch(`${s.url}/tasks`, syncInit(s, { body, keepalive: true })).catch(() => {}); } catch (e) { /* ignore */ }
+  });
+
   /* ================= Boot ================= */
   state = load();
   prefs = loadPrefs();
@@ -2181,6 +2463,8 @@ svg { display: block; flex: none; }
   renderHeader();
   renderList({ animate: false });
   updateSavedLabel();
+  renderPhone();
+  if (!readConnectLink()) pushSync();
   if (navigator.storage && navigator.storage.persist) {
     navigator.storage.persisted().then(p => { if (!p) navigator.storage.persist(); }).catch(() => {});
   }

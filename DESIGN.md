@@ -53,7 +53,8 @@ Light: `--shadow-sm` on the composer at rest, `--shadow-md` when it is open and 
 - **Chips:** 32px tall, no border at rest, accent-soft when pressed.
 - **Clocks:** Malta (Europe/Malta) and North Carolina (America/New_York) at the top right of the header: city in 0.8125rem secondary text above the time in 1.25rem/500 tabular numerals. A short weekday appears beside a time only when that place is on a different day from the computer. Hover shows the full date and the gap from local time. Updates on the minute and on tab focus. On phones the clocks drop below the date.
 - **Theme toggle:** 36px icon button at the top right of the header, moon in light mode, sun in dark. Theme is set before first paint from `todo.prefs.v1` (no flash), and switches with a View Transitions crossfade.
-- **Toast:** dark pill at the bottom center with one action (Undo, Show all).
+- **Toast:** dark pill at the bottom center with one action (Undo, Show all, Connect, Remove). Cmd+Z only ever triggers Undo.
+- **Footer:** two quiet lines at the left (storage and backup; phone summary status with Turn off, shown only once connected), keyboard shortcuts at the right. Secondary text, underlined text buttons.
 
 ## Motion
 
