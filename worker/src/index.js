@@ -80,14 +80,23 @@ export default {
     if (!data) return json({ error: 'no tasks yet' }, 404, headers);
     const note = summary(data, new Date());
     const send = searchParams.get('dry') !== '1';
-    if (send) await notify(env, { ...note, title: `Test · ${note.title}` });
+    if (send) {
+      try {
+        await notify(env, { ...note, title: `Test · ${note.title}` });
+      } catch (e) {
+        return json({ ok: false, error: String(e && e.message) }, 502, headers);
+      }
+    }
     const body = { ok: true, sent: send, title: note.title, syncedAt: new Date(data.at).toISOString() };
     if (env.DEBUG_TEXT === '1') body.message = note.message;
     return json(body, 200, headers);
   },
 
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(morning(env, new Date(event.scheduledTime)));
+    ctx.waitUntil(morning(env, new Date(event.scheduledTime)).catch(e => {
+      console.error(`morning summary failed, will retry on the next run: ${e && e.message}`);
+      throw e;
+    }));
   }
 };
 
@@ -236,16 +245,27 @@ function sendHour(env) {
 
 /* ---------- Requests ---------- */
 
-async function notify(env, { title, message }) {
+// Tries up to three times over a few seconds; a brief ntfy hiccup shouldn't cost
+// the morning summary (the cron also retries every 15 minutes for three hours).
+export async function notify(env, { title, message }, waits = [1000, 3000]) {
   if (!env.NTFY_TOPIC) throw new Error('NTFY_TOPIC is not set');
   const headers = { 'content-type': 'application/json' };
   if (env.NTFY_TOKEN) headers.authorization = `Bearer ${env.NTFY_TOKEN}`;
-  const res = await fetch((env.NTFY_SERVER || 'https://ntfy.sh').replace(/\/+$/, '') + '/', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ topic: env.NTFY_TOPIC, title, message, click: env.APP_URL || undefined })
-  });
-  if (!res.ok) throw new Error(`ntfy answered ${res.status}`);
+  const body = JSON.stringify({ topic: env.NTFY_TOPIC, title, message, click: env.APP_URL || undefined });
+  let problem = '';
+  for (let attempt = 0; attempt <= waits.length; attempt++) {
+    if (attempt) await new Promise(r => setTimeout(r, waits[attempt - 1]));
+    try {
+      const res = await fetch((env.NTFY_SERVER || 'https://ntfy.sh').replace(/\/+$/, '') + '/', { method: 'POST', headers, body });
+      if (res.ok) return;
+      problem = `ntfy answered ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`;
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) break; // won't fix itself
+    } catch (e) {
+      problem = `ntfy unreachable: ${e && e.message}`;
+    }
+    console.error(`notify attempt ${attempt + 1} failed: ${problem}`);
+  }
+  throw new Error(problem);
 }
 
 async function authorized(request, env) {

@@ -94,7 +94,7 @@ assert.equal(await morning(env, new Date(Date.UTC(2026, 10, 28, 9))), 'sent');  
 assert.equal(sent.length, 2);
 assert.equal(sent[0].topic, 'x');
 // A failed send isn't marked as sent, so the next hour retries.
-globalThis.fetch = async () => ({ ok: false, status: 500 });
+globalThis.fetch = async () => ({ ok: false, status: 500, text: async () => 'down' });
 await assert.rejects(morning(env, new Date(Date.UTC(2026, 10, 29, 7))));
 assert.equal(kv.get('sent'), '2026-11-28');
 globalThis.fetch = async (url, init) => { sent.push(JSON.parse(init.body)); return { ok: true, status: 200 }; };
@@ -145,6 +145,30 @@ assert.equal((await call('PUT', '/tasks', JSON.stringify(base))).status, 200);
 assert.equal(await morning(env, new Date(Date.UTC(2026, 10, 30, 7))), 'sent');
 assert.equal(sent.length, 3);
 Date.now = realNow;
+// notify retries a brief ntfy failure, gives up on a permanent one, and /test reports it.
+{
+  const { notify } = await import('../src/index.js');
+  const origErr = console.error; console.error = () => {};
+  let calls = 0;
+  globalThis.fetch = async () => (++calls < 3 ? { ok: false, status: 503, text: async () => 'busy' } : { ok: true, status: 200 });
+  await notify(env, { title: 't', message: 'm' }, [1, 1]);
+  assert.equal(calls, 3);
+  calls = 0;
+  globalThis.fetch = async () => { calls++; return { ok: false, status: 400, text: async () => 'bad topic' }; };
+  await assert.rejects(notify(env, { title: 't', message: 'm' }, [1, 1]), /ntfy answered 400: bad topic/);
+  assert.equal(calls, 1);
+  calls = 0;
+  globalThis.fetch = async () => { calls++; throw new Error('network down'); };
+  await assert.rejects(notify(env, { title: 't', message: 'm' }, [1, 1]), /ntfy unreachable: network down/);
+  assert.equal(calls, 3);
+  globalThis.fetch = async () => ({ ok: false, status: 400, text: async () => 'nope' });
+  const res = await call('POST', '/test');
+  assert.equal(res.status, 502);
+  assert.match((await res.json()).error, /ntfy answered 400/);
+  console.error = origErr;
+  globalThis.fetch = async (url, init) => { sent.push(JSON.parse(init.body)); return { ok: true, status: 200 }; };
+}
+
 // Ownership: the browser that connected last owns the copy.
 const callAs = (method, path, id, claim, body) => worker.fetch(new Request(`https://w.example${path}`, {
   method, body, headers: { authorization: `Bearer ${env.SYNC_KEY}`, 'content-type': 'application/json', 'x-todo-browser': id, ...(claim ? { 'x-todo-claim': '1' } : {}) }
