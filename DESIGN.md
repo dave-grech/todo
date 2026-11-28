@@ -49,6 +49,7 @@ Light: `--shadow-sm` on the composer at rest, `--shadow-md` when it is open and 
 - **Composer:** 16px radius surface. Title line with a plus icon and an `N` key hint; a second line (client, deadline chips, priority segmented control) slides open on focus.
 - **Task row:** no card, no divider. 20px circular checkbox, title, right-aligned meta (client link, date, priority bars). Hover tints the row.
 - **Open task:** the row becomes a raised card in place: editable title, notes (links inside become chips), the same controls as the composer, then Waiting on client / Delete / Close.
+- **Meeting tag:** tasks from the calendar lead their meta with a hairline pill, "Meeting" in secondary text and the start time in primary text (0.75rem/500, `--line-strong` border, no fill), or "Meeting" alone for all-day events. Neutral like the rest of the meta; hidden on done tasks.
 - **Priority bars:** three rising bars, filled count = level, coral at High. Always paired with a text label for screen readers and a tooltip.
 - **Chips:** 32px tall, no border at rest, accent-soft when pressed.
 - **Clocks:** Malta (Europe/Malta) and North Carolina (America/New_York) at the top right of the header: city in 0.8125rem secondary text above the time in 1.25rem/500 tabular numerals. A short weekday appears beside a time only when that place is on a different day from the computer. Hover shows the full date and the gap from local time. Updates on the minute and on tab focus. On phones the clocks drop below the date.

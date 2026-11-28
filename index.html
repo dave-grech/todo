@@ -554,6 +554,19 @@ svg { display: block; flex: none; }
 .client-link:hover { color: var(--accent-ink); text-decoration-color: currentColor; }
 .due.is-late { color: var(--late); font-weight: 550; }
 .waited { display: inline-flex; align-items: center; gap: 0.25rem; color: var(--ink-2); font-weight: 500; }
+.meeting-tag {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.3125rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  line-height: 1.25rem;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.meeting-time { color: var(--ink); }
 .waited svg { width: 14px; height: 14px; }
 .prio { display: inline-grid; place-items: center; color: var(--ink-2); }
 .prio.p3 { color: var(--late); }
@@ -965,6 +978,7 @@ svg { display: block; flex: none; }
   const fmtShort = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short' });
   const fmtShortYear = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: 'numeric' });
   const fmtLong = new Intl.DateTimeFormat(locale, { weekday: 'long', day: 'numeric', month: 'long' });
+  let meetingTime = hm => hm; // set to the locale's time format further down
   const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
   const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
 
@@ -1006,13 +1020,15 @@ svg { display: block; flex: none; }
       if (seen.has(id)) id = uid();
       seen.add(id);
       const waiting = !!t.waiting;
+      const notes = typeof t.notes === 'string' ? t.notes : '';
       out.push({
         id,
         title: t.title.replace(/\s+/g, ' ').trim().slice(0, 500),
         client: typeof t.client === 'string' ? t.client.replace(/\s+/g, ' ').trim().slice(0, 80) : '',
         due: isKey(t.due) ? t.due : null,
         priority: [1, 2, 3].includes(t.priority) ? t.priority : 2,
-        notes: typeof t.notes === 'string' ? t.notes : '',
+        notes,
+        meeting: meetingOf(t, notes),
         waiting,
         waitingSince: waiting ? (isKey(t.waitingSince) ? t.waitingSince : todayKey()) : null,
         done: !!t.done,
@@ -1021,6 +1037,19 @@ svg { display: block; flex: none; }
       });
     }
     return out;
+  }
+
+  // A meeting from the calendar: { time: 'HH:MM' } or { time: null } for all day.
+  // Tasks imported before this field existed are recognised by their first note line.
+  const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
+  function meetingOf(t, notes) {
+    if (t.meeting && typeof t.meeting === 'object') return { time: HM.test(t.meeting.time) ? t.meeting.time : null };
+    const m = /^From your calendar, (?:(all day)|(\d{1,2})[:.](\d{2})(?:\s*([ap])\.?\s*m\.?)?)\s*$/i.exec(notes.split('\n')[0] || '');
+    if (!m) return null;
+    if (m[1]) return { time: null };
+    const hr = m[4] ? Number(m[2]) % 12 + (m[4].toLowerCase() === 'p' ? 12 : 0) : Number(m[2]);
+    const time = `${String(hr).padStart(2, '0')}:${m[3]}`;
+    return { time: HM.test(time) ? time : null };
   }
 
   function load() {
@@ -1079,6 +1108,7 @@ svg { display: block; flex: none; }
       due: fields.due || null,
       priority: fields.priority || 2,
       notes: '',
+      meeting: null,
       waiting: false,
       waitingSince: null,
       done: false,
@@ -1330,8 +1360,14 @@ svg { display: block; flex: none; }
     return { text: dateLabel(x.due), late: d < 0, title: `Due ${fmtLong.format(dateOf(x.due))}` };
   }
 
+  function meetingEl(x) {
+    const at = x.meeting.time ? meetingTime(x.meeting.time) : '';
+    return h('span', { class: 'meeting-tag', title: at ? `Meeting at ${at}, from your calendar` : 'All-day event, from your calendar' },
+      'Meeting', at ? h('span', { class: 'meeting-time' }, at) : null);
+  }
   function metaEl(x, gid, t) {
     const m = h('div', { class: 'task-meta' });
+    if (x.meeting && !x.done) m.append(meetingEl(x));
     if (x.client && !ui.filter) {
       m.append(h('button', {
         type: 'button',
@@ -2310,6 +2346,8 @@ svg { display: block; flex: none; }
   }
 
   const fmtHour = new Intl.DateTimeFormat(locale, { hour: uses24h ? '2-digit' : 'numeric', minute: '2-digit' });
+  // Used for meeting tags too.
+  meetingTime = hm => fmtHour.format(new Date(2000, 0, 1, Number(hm.slice(0, 2)), Number(hm.slice(3))));
   const hourLabel = hr => fmtHour.format(new Date(2000, 0, 1, hr, 0));
 
   function renderPhone() {
@@ -2539,7 +2577,7 @@ svg { display: block; flex: none; }
       const client = normalizeClient(typeof e.c === 'string' ? e.c : '');
       if (onList(title.toLowerCase(), e.d, client.toLowerCase())) continue;
       const time = typeof e.time === 'string' && /^\d{2}:\d{2}$/.test(e.time) ? e.time : null;
-      const at = time ? `From your calendar, ${fmtHour.format(new Date(2000, 0, 1, Number(time.slice(0, 2)), Number(time.slice(3))))}` : 'From your calendar, all day';
+      const at = time ? `From your calendar, ${meetingTime(time)}` : 'From your calendar, all day';
       const [t] = sanitize([{
         id: uid(),
         title,
@@ -2547,6 +2585,7 @@ svg { display: block; flex: none; }
         due: e.d,
         priority: 2,
         notes: [at, typeof e.notes === 'string' ? e.notes.slice(0, 2000) : ''].filter(Boolean).join('\n'),
+        meeting: { time },
         createdAt: new Date().toISOString()
       }]);
       if (!t) continue;

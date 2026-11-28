@@ -52,7 +52,7 @@ Add `?dry=1` to check without sending (it answers with the title only). To delet
 
 Events from your Google Calendar can come in as tasks by themselves. Write a line starting with **work** in an event's description, followed by the client if there is one: "Work Lizard" or "work: Harbor Dental" gives a task for that client; a plain "work" gives one with no client. "Homework", "work-life" or "need to work on it" don't count.
 
-- The task gets the event's name, its day as the deadline and Normal priority. Its notes say "From your calendar, 10:00" (or "all day"), then the event's location and the rest of its description.
+- The task gets the event's name, its day as the deadline and Normal priority, and a **Meeting** tag with the start time in its row ("Meeting 15:30", or just "Meeting" for an all-day event). Its notes say "From your calendar, 10:00" (or "all day"), then the event's location and the rest of its description.
 - The list looks 30 days ahead. A repeating event comes in one occurrence at a time: the next one appears once the last one's day is over. Cancelled occurrences, and invitations you declined or haven't answered, are left out.
 - Each event comes in once. Ticking or deleting its task never brings it back, and one you already typed in yourself (same name and day) isn't added again. If you move an event after it came in, the task keeps its old date.
 - The list checks when the page opens and about once an hour after that, and says what it added (with Undo) the next time you look at it. The footer shows "Calendar import on", or "Calendar link not working" if Google stops accepting the link.
