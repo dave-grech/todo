@@ -1194,9 +1194,12 @@ svg { display: block; flex: none; }
   }
 
   const byCreated = (a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0);
+  // Meetings on the same day and priority go by their time, ahead of other tasks.
+  const meetAt = t => (t.meeting && t.meeting.time) || '';
   const byUrgency = (a, b) =>
     (b.priority - a.priority) ||
     ((a.due || '9999') < (b.due || '9999') ? -1 : (a.due || '9999') > (b.due || '9999') ? 1 : 0) ||
+    (meetAt(a) && meetAt(b) ? (meetAt(a) < meetAt(b) ? -1 : meetAt(a) > meetAt(b) ? 1 : 0) : meetAt(a) ? -1 : meetAt(b) ? 1 : 0) ||
     byCreated(a, b);
   const byWaiting = (a, b) =>
     ((a.waitingSince || '') < (b.waitingSince || '') ? -1 : (a.waitingSince || '') > (b.waitingSince || '') ? 1 : 0) ||
@@ -2277,7 +2280,7 @@ svg { display: block; flex: none; }
       lang: locale,
       waiting: state.tasks.filter(t => !t.done && t.waiting).length,
       tasks: state.tasks.filter(t => !t.done && !t.waiting && t.due).sort(byUrgency)
-        .map(t => ({ t: t.title, c: t.client, d: t.due, p: t.priority }))
+        .map(t => ({ t: t.title, c: t.client, d: t.due, p: t.priority, ...(t.meeting && t.meeting.time ? { m: t.meeting.time } : {}) }))
     });
   }
   // Short fingerprint of the copy last sent, so an unchanged list isn't sent again.

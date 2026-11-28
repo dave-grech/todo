@@ -167,8 +167,9 @@ const SMALL_WORDS = new Set(['a', 'an', 'and', 'at', 'by', 'for', 'from', 'in', 
 
 export function summary(data, now) {
   const today = localParts(now, data.tz).key;
-  // Same order as the app's groups: higher priority first, then earlier deadline.
-  const due = data.tasks.filter(x => x.d === today).sort((a, b) => b.p - a.p);
+  // Same order as the app's groups: higher priority first, then earlier deadline,
+  // then meetings by their time.
+  const due = data.tasks.filter(x => x.d === today).sort((a, b) => b.p - a.p || byTime(a, b));
   const overdue = data.tasks.filter(x => x.d < today).sort((a, b) => b.p - a.p || cmp(a.d, b.d));
   const note = {
     title: (due.length ? `${due.length} due today` : 'Nothing due today') + (overdue.length ? ` · ${overdue.length} overdue` : ''),
@@ -180,15 +181,16 @@ export function summary(data, now) {
   if (due.length || overdue.length) {
     // Today's tasks first, no header. "Overdue" heads the late ones only when both
     // show; with nothing due the title already says so.
-    return { ...note, message: fit([{ items: due }, { head: due.length ? 'Overdue' : '', items: overdue }], tail) };
+    // Meetings today start with their time; overdue ones don't (that time has gone).
+    return { ...note, message: fit([{ items: due, timed: true }, { head: due.length ? 'Overdue' : '', items: overdue }], tail) };
   }
 
   const later = data.tasks.filter(x => x.d > today);
   if (!later.length) return { ...note, message: ['No deadlines coming up.', ...tail].join('\n') };
   const next = later.reduce((min, x) => (x.d < min ? x.d : min), later[0].d);
   const when = daysBetween(today, next) === 1 ? 'tomorrow' : dayLabel(next, data.lang, next.slice(0, 4) !== today.slice(0, 4));
-  const onNext = later.filter(x => x.d === next).sort((a, b) => b.p - a.p);
-  const lines = [`Next due ${when}`, ...onNext.slice(0, 3).map(item)];
+  const onNext = later.filter(x => x.d === next).sort((a, b) => b.p - a.p || byTime(a, b));
+  const lines = [`Next due ${when}`, ...onNext.slice(0, 3).map(x => item(x, true))];
   if (onNext.length > 3) lines.push(`+${onNext.length - 3} more`);
   return { ...note, message: [...lines, ...tail].join('\n') };
 }
@@ -198,11 +200,11 @@ export function summary(data, now) {
 const encoder = new TextEncoder();
 const bytes = s => encoder.encode(s).length;
 function fit(groups, tail) {
-  const rows = groups.flatMap(g => g.items.map((x, i) => ({ head: i === 0 ? g.head : '', x })));
+  const rows = groups.flatMap(g => g.items.map((x, i) => ({ head: i === 0 ? g.head : '', x, timed: g.timed })));
   const end = tail.length ? `\n${tail.join('\n')}` : '';
   const out = [];
   let size = bytes(end);
-  const lines = i => (rows[i].head ? [rows[i].head, item(rows[i].x)] : [item(rows[i].x)]);
+  const lines = i => (rows[i].head ? [rows[i].head, item(rows[i].x, rows[i].timed)] : [item(rows[i].x, rows[i].timed)]);
   for (let i = 0; i < rows.length; i++) {
     const add = lines(i);
     const addSize = bytes(add.join('\n')) + (out.length ? 1 : 0);
@@ -228,19 +230,26 @@ function fit(groups, tail) {
   return out.join('\n') + end;
 }
 
-// "• Title · Client" on one line. The title is shortened to make room; the client
-// is never dropped, so a line without one means the task has no client. It's left
+// "• Title · Client" on one line, "• 15:30 Title · Client" for a meeting when
+// `timed`. The title is shortened to make room; the time and the client never
+// are, so a line without a client means the task has none. The client is left
 // out only when the line as shown already names it ("Invoice MSSP").
-function item(x) {
-  const bare = line(x.t, '');
+function item(x, timed) {
+  const before = timed && x.m ? `${x.m} ` : '';
+  const bare = line(x.t, '', before);
   if (!x.c || hasWord(bare, x.c)) return bare;
-  const client = len(x.c) > CLIENT_MAX ? [...x.c].slice(0, CLIENT_MAX - 1).join('') + '…' : x.c;
-  return line(x.t, CLIENT_DOT + client);
+  // A long client gives way so the title keeps about 16 characters (on a meeting
+  // line, where the time takes 6, that cuts the client to 10).
+  const cap = Math.max(8, Math.min(CLIENT_MAX, LINE - 2 - len(before) - 3 - 16));
+  const client = len(x.c) > cap ? [...x.c].slice(0, cap - 1).join('').trimEnd() + '…' : x.c;
+  return line(x.t, CLIENT_DOT + client, before);
 }
+// Meetings with a time first, in time order; other tasks keep the app's order.
+const byTime = (a, b) => (a.m && b.m ? cmp(a.m, b.m) : a.m ? -1 : b.m ? 1 : 0);
 
 // Lay the line out at LINE; if what's printed has 8+ capitals, lay it out again narrower.
-function line(title, after) {
-  const at = width => `• ${shorten(title, width - 2 - len(after))}${after}`;
+function line(title, after, before = '') {
+  const at = width => `• ${before}${shorten(title, width - 2 - len(before) - len(after))}${after}`;
   const first = at(LINE);
   return (first.match(/\p{Lu}/gu) || []).length >= 8 ? at(LINE_WIDE) : first;
 }
@@ -339,7 +348,10 @@ export function clean(body) {
     waiting: Number.isInteger(body.waiting) && body.waiting > 0 ? Math.min(body.waiting, 9999) : 0,
     tasks: body.tasks.slice(0, 2000)
       .filter(x => x && isKey(x.d))
-      .map(x => ({ t: oneLine(x.t, 200), c: oneLine(x.c, 80), d: x.d, p: [1, 2, 3].includes(x.p) ? x.p : 2 }))
+      .map(x => ({
+        t: oneLine(x.t, 200), c: oneLine(x.c, 80), d: x.d, p: [1, 2, 3].includes(x.p) ? x.p : 2,
+        ...(typeof x.m === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(x.m) ? { m: x.m } : {}) // a meeting's start time
+      }))
       .filter(x => x.t)
   };
 }

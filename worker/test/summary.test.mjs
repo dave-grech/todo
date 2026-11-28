@@ -281,4 +281,34 @@ env.TODO.put = async (k, v, o) => { puts.push([k, o]); kv.set(k, v); };
 await call('PUT', '/tasks', JSON.stringify(base));
 assert.equal(puts[0][1].expirationTtl, 30 * 86400);
 
+// Meetings: today's start with their time and go in time order within a priority;
+// overdue ones don't show a time. The time is never cut.
+{
+  const m = clean({ tz: 'Europe/Malta', lang: 'en-US', waiting: 0, tasks: [
+    { t: 'Creative meeting', c: 'Lizard', d: '2026-11-27', p: 2, m: '15:30' },
+    { t: 'Slate spoke pages', c: 'Lizard', d: '2026-11-27', p: 2 },
+    { t: 'Punch list meeting', c: 'Lizard', d: '2026-11-27', p: 2, m: '09:00' },
+    { t: 'November Invoice', c: 'Lizard', d: '2026-11-27', p: 3 },
+    { t: 'Meeting claire naxxar bridging division', c: 'Bridging Division', d: '2026-11-27', p: 2, m: '09:30' },
+    { t: 'Townhall meeting', c: 'Lizard', d: '2026-11-26', p: 2, m: '17:00' }
+  ] });
+  const r = summary(m, fri8);
+  assert.deepEqual(r.message.split('\n'), [
+    '• November Invoice\u00a0·\u00a0Lizard',
+    '• 09:00 Punch list meeting\u00a0·\u00a0Lizard',
+    '• 09:30 Meeting claire…\u00a0·\u00a0Bridging…',
+    '• 15:30 Creative meeting\u00a0·\u00a0Lizard',
+    '• Slate spoke pages\u00a0·\u00a0Lizard',
+    'Overdue',
+    '• Townhall meeting\u00a0·\u00a0Lizard'
+  ]);
+  assert.ok(r.message.split('\n').every(l => [...l].length <= 37));
+  // Next due tomorrow shows the time too.
+  const n = summary(clean({ tz: 'Europe/Malta', lang: 'en-US', waiting: 0, tasks: [{ t: 'Kickoff call', c: 'Fowler', d: '2026-11-28', p: 2, m: '10:00' }] }), fri8);
+  assert.equal(n.message, 'Next due tomorrow\n• 10:00 Kickoff call\u00a0·\u00a0Fowler');
+  // Only a valid HH:MM is kept.
+  const v = clean({ tasks: [{ t: 'a', d: '2026-11-27', m: '25:00' }, { t: 'b', d: '2026-11-27', m: '9:30' }, { t: 'c', d: '2026-11-27', m: '09:30' }, { t: 'd', d: '2026-11-27', m: 930 }] });
+  assert.deepEqual(v.tasks.map(x => x.m), [undefined, undefined, '09:30', undefined]);
+}
+
 console.log('summary tests passed');
