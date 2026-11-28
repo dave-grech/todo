@@ -1783,6 +1783,7 @@ svg { display: block; flex: none; }
     clearTimeout(toastTimer);
     toastEl.classList.remove('is-visible');
     toastAction = null;
+    setTimeout(showCalendarAdds, 400); // calendar news that waited for this toast
   }
   function runToastAction() {
     if (!toastAction) return;
@@ -1969,7 +1970,7 @@ svg { display: block; flex: none; }
     if (e.defaultPrevented || e.isComposing) return;
     const typing = isTyping(e.target);
 
-    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && !typing && toastAction && toastAction.label === 'Undo') {
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && !typing && toastAction && toastAction.label === 'Undo' && toastAction.keyboard !== false) {
       e.preventDefault();
       runToastAction();
       return;
@@ -2059,6 +2060,7 @@ svg { display: block; flex: none; }
   const currentTz = () => Intl.DateTimeFormat().resolvedOptions().timeZone || '';
   let lastTz = currentTz();
   function checkDay() {
+    pullCalendar(); // at most once an hour
     // A new time zone (travel) moves the phone summary's send hour with it.
     const tz = currentTz();
     if (tz !== lastTz) { lastTz = tz; queueSync(); }
@@ -2090,7 +2092,7 @@ svg { display: block; flex: none; }
       refreshClients();
       renderHeader();
       renderList();
-    } else if (e.key === SYNC_KEY) {
+    } else if (e.key === SYNC_KEY || e.key === CAL_KEY) {
       renderPhone();
     } else if (e.key === PREFS_KEY) {
       prefs = loadPrefs();
@@ -2315,10 +2317,12 @@ svg { display: block; flex: none; }
     phoneRow.hidden = !s;
     if (!s) return;
     const at = Number.isInteger(s.hour) ? `Phone summary every morning at ${hourLabel(s.hour)}` : 'Phone summary on';
+    const cal = readCal().state;
+    const calText = cal === 'ok' ? ' · Calendar import on' : cal === 'error' ? ' · Calendar link not working' : '';
     phoneLabel.textContent = s.error === 'key' ? 'Phone summary: connect link not accepted'
       : s.error === 'moved' ? 'Phone summary moved to another browser'
-      : s.error === 'offline' ? `${at} · Not synced yet`
-      : at;
+      : s.error === 'offline' ? `${at} · Not synced yet${calText}`
+      : at + calText;
   }
 
   function forgetSync(focusRestore) {
@@ -2435,6 +2439,7 @@ svg { display: block; flex: none; }
           else if (s.error) toast(`Couldn't reach ${host}. Check the Worker address in the connect link.`);
           else if (Number.isInteger(s.hour)) toast(`Phone summary on. Your day's tasks arrive at ${hourLabel(s.hour)}.`);
           else toast('Phone summary on.');
+          if (!s.error) setTimeout(() => pullCalendar(true), 4000); // after the toast has been read
         });
         return null;
       }
@@ -2454,6 +2459,141 @@ svg { display: block; flex: none; }
     try { fetch(`${s.url}/tasks`, syncInit(s, { body, keepalive: true })).catch(() => {}); } catch (e) { /* ignore */ }
   });
 
+  /* ================= Calendar import ================= */
+  // When the Worker has a Google Calendar link, events in the next 30 days whose
+  // description has a line starting with "work" come in as tasks: the event's name,
+  // its day as the deadline, the rest of that line as the client. Each event comes
+  // in once (its id is kept in todo.cal.v1 until its day has passed), so ticking
+  // or deleting the task never brings it back. Checked at most once an hour.
+  const CAL_KEY = 'todo.cal.v1';
+  const CAL_EVERY = 60 * 60 * 1000;
+  let calBusy = false;
+  let calRetryAt = 0; // after a network failure, wait a few minutes rather than retry every check
+  let calFails = 0;   // failed requests in a row while online
+  let calShown = [];  // tasks added while nobody was looking, announced when the tab is seen
+
+  function readCal() {
+    try {
+      const c = JSON.parse(localStorage.getItem(CAL_KEY) || 'null');
+      if (c && typeof c === 'object' && c.seen && typeof c.seen === 'object' && !Array.isArray(c.seen)) {
+        return { seen: c.seen, at: Number(c.at) || 0, state: ['ok', 'none', 'error'].includes(c.state) ? c.state : null };
+      }
+    } catch (e) { /* ignore */ }
+    return { seen: {}, at: 0, state: null };
+  }
+  function writeCal(c) {
+    try { localStorage.setItem(CAL_KEY, JSON.stringify(c)); } catch (e) { /* ignore */ }
+  }
+
+  // One tab at a time, so two open tabs can't both add the same event.
+  const calLock = fn => (navigator.locks && navigator.locks.request ? navigator.locks.request('todo-calendar', fn) : fn());
+
+  function pullCalendar(force) {
+    if (calBusy || !readSync() || !navigator.onLine || (force !== true && Date.now() < calRetryAt)) return Promise.resolve();
+    calBusy = true;
+    return calLock(() => importCalendar(force)).catch(() => {}).finally(() => { calBusy = false; });
+  }
+
+  async function importCalendar(force) {
+    const s = readSync();
+    if (!s || s.error === 'key') return;
+    const was = readCal();
+    // A Worker without a calendar is asked again every few hours, in case one was added.
+    if (force !== true && Date.now() - was.at < (was.state === 'none' ? 6 : 1) * CAL_EVERY) return;
+    let res;
+    try {
+      res = await fetch(`${s.url}/calendar?tz=${encodeURIComponent(currentTz())}`, { headers: { authorization: `Bearer ${s.key}` } });
+    } catch (e) {
+      // Unreachable. Offline is normal; failing twice while online (a Worker
+      // error page has no CORS headers, so it lands here too) shows in the footer.
+      calRetryAt = Date.now() + 5 * 60 * 1000;
+      if (navigator.onLine && ++calFails >= 2) { writeCal({ ...readCal(), state: 'error', at: Date.now() }); renderPhone(); }
+      return;
+    }
+    calFails = 0;
+    const body = await res.json().catch(() => null);
+    const today = todayKey();
+    const cal = readCal(); // re-read: another tab may have just added some
+    // An id is kept until its event's day (as last seen) is two days gone.
+    const forgetBefore = addDays(today, -2);
+    for (const [id, day] of Object.entries(cal.seen)) if (!isKey(day) || day < forgetBefore) delete cal.seen[id];
+    cal.at = Date.now();
+    if (!res.ok || !body || !Array.isArray(body.events)) {
+      // 404 means no calendar link on the Worker (or an older Worker); anything else is a broken link.
+      cal.state = res.status === 404 ? 'none' : res.status === 401 || res.status === 403 ? cal.state : 'error';
+      writeCal(cal);
+      renderPhone();
+      return;
+    }
+    cal.state = 'ok';
+    // Already on the list: same title and day, and the same client (or none, when typed by hand).
+    const have = state.tasks.map(t => ({ title: t.title.toLowerCase(), due: t.due, client: (t.client || '').toLowerCase() }));
+    const onList = (title, due, client) => have.some(h => h.title === title && h.due === due && (h.client === client || !h.client));
+    const added = [];
+    for (const e of body.events.slice(0, 200)) {
+      if (!e || typeof e.id !== 'string' || !e.id || e.id.length > 400 || typeof e.t !== 'string' || !e.t.trim() || !isKey(e.d) || e.d < today) continue;
+      // Seen before: just follow it if it moved later, so it isn't forgotten early.
+      if (cal.seen[e.id]) { if (e.d > cal.seen[e.id]) cal.seen[e.id] = e.d; continue; }
+      cal.seen[e.id] = e.d;
+      const title = e.t.replace(/\s+/g, ' ').trim().slice(0, 500);
+      const client = normalizeClient(typeof e.c === 'string' ? e.c : '');
+      if (onList(title.toLowerCase(), e.d, client.toLowerCase())) continue;
+      const time = typeof e.time === 'string' && /^\d{2}:\d{2}$/.test(e.time) ? e.time : null;
+      const at = time ? `From your calendar, ${fmtHour.format(new Date(2000, 0, 1, Number(time.slice(0, 2)), Number(time.slice(3))))}` : 'From your calendar, all day';
+      const [t] = sanitize([{
+        id: uid(),
+        title,
+        client,
+        due: e.d,
+        priority: 2,
+        notes: [at, typeof e.notes === 'string' ? e.notes.slice(0, 2000) : ''].filter(Boolean).join('\n'),
+        createdAt: new Date().toISOString()
+      }]);
+      if (!t) continue;
+      state.tasks.push(t);
+      have.push({ title: title.toLowerCase(), due: e.d, client: client.toLowerCase() });
+      added.push(t);
+    }
+    if (added.length) save();
+    writeCal(cal);
+    renderPhone();
+    if (!added.length) return;
+    refreshClients();
+    renderHeader();
+    renderList();
+    calShown.push(...added.map(t => t.id));
+    showCalendarAdds();
+  }
+
+  // Say what came in, once someone can see it: not in a hidden tab, and not over
+  // another toast (an Undo or a question stays put; this waits until it's gone).
+  function showCalendarAdds() {
+    const ids = calShown.filter(id => find(id));
+    if (!ids.length) { calShown = []; return; }
+    if (document.hidden || toastEl.classList.contains('is-visible')) return;
+    calShown = [];
+    for (const id of ids) {
+      const li = rowOf(id);
+      if (li) { li.classList.add('is-new'); setTimeout(() => li.classList.remove('is-new'), 1900); }
+    }
+    const msg = ids.length === 1 ? `Added “${truncate(find(ids[0]).title, 40)}” from your calendar` : `Added ${ids.length} work events from your calendar`;
+    toast(msg, {
+      label: 'Undo',
+      keyboard: false, // Cmd+Z undoes your own last action, never an import
+      fn: () => {
+        removeTasks(ids); // they stay remembered, so they don't come back
+        if (ui.openId && ids.includes(ui.openId)) { ui.openId = null; ui.openSnapshot = null; }
+        refreshClients();
+        renderHeader();
+        renderList({ force: true });
+        announce(ids.length === 1 ? 'Calendar task removed' : 'Calendar tasks removed');
+        return null;
+      }
+    });
+  }
+
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(showCalendarAdds, 300); });
+
   /* ================= Boot ================= */
   state = load();
   prefs = loadPrefs();
@@ -2464,7 +2604,7 @@ svg { display: block; flex: none; }
   renderList({ animate: false });
   updateSavedLabel();
   renderPhone();
-  if (!readConnectLink()) pushSync();
+  if (!readConnectLink()) pushSync().then(() => pullCalendar(true)); // opening the page checks now
   if (navigator.storage && navigator.storage.persist) {
     navigator.storage.persisted().then(p => { if (!p) navigator.storage.persist(); }).catch(() => {});
   }

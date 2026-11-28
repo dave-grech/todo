@@ -5,10 +5,13 @@
   "scripts": {
     "dev": "wrangler dev --test-scheduled",
     "deploy": "wrangler deploy",
-    "test": "node test/summary.test.mjs",
+    "test": "node test/summary.test.mjs && node test/calendar.test.mjs",
     "link": "node scripts/connect-link.mjs"
   },
   "devDependencies": {
     "wrangler": "4.168.0"
+  },
+  "dependencies": {
+    "ical.js": "2.2.1"
   }
 }

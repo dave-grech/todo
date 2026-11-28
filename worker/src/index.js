@@ -13,9 +13,15 @@
 // last (x-todo-claim: 1) owns the copy, so an old browser left open can't
 // overwrite or delete it; it gets 409 and the page says the summary moved.
 //
-// Secrets (wrangler secret put): SYNC_KEY, NTFY_TOPIC, optional NTFY_TOKEN.
+// GET /calendar returns the work events from a Google Calendar (see calendar.js),
+// which the page adds as tasks.
+//
+// Secrets (wrangler secret put): SYNC_KEY, NTFY_TOPIC, optional NTFY_TOKEN,
+// optional CALENDAR_ICS (the calendar's secret iCal address).
 // Vars (wrangler.toml): SEND_HOUR, ALLOWED_ORIGINS, optional APP_URL (tap target),
 // NTFY_SERVER, DEBUG_TEXT ("1" lets POST /test return the summary text; local dev only).
+
+import { workEvents, CAL_DAYS } from './calendar.js';
 
 const MAX_BODY = 200_000;
 // ntfy accepts 4096 bytes, but on iPhones it travels inside an Apple push payload
@@ -37,13 +43,19 @@ export default {
 
     const { pathname, searchParams } = new URL(request.url);
     const route = `${request.method} ${pathname.replace(/\/+$/, '') || '/'}`;
-    if (!['PUT /tasks', 'DELETE /tasks', 'POST /test'].includes(route)) {
+    if (!['PUT /tasks', 'DELETE /tasks', 'POST /test', 'GET /calendar'].includes(route)) {
       return json({ error: 'not found' }, 404, headers);
     }
     if (!(await authorized(request, env))) return json({ error: 'unauthorized' }, 401, headers);
 
     const browser = request.headers.get('x-todo-browser') || '';
     const known = BROWSER_ID.test(browser);
+
+    if (route === 'GET /calendar') {
+      const tz = searchParams.get('tz');
+      const r = await workEvents(env, typeof tz === 'string' && validTz(tz) ? tz : FALLBACK_TZ);
+      return r.error ? json({ error: r.error }, r.status, headers) : json({ ok: true, days: CAL_DAYS, events: r.events }, 200, headers);
+    }
 
     if (route === 'PUT /tasks') {
       const text = await request.text();
@@ -377,7 +389,7 @@ function corsHeaders(request, env) {
   if (origin && allowed.includes(origin)) {
     Object.assign(headers, {
       'access-control-allow-origin': origin,
-      'access-control-allow-methods': 'PUT, POST, DELETE, OPTIONS',
+      'access-control-allow-methods': 'GET, PUT, POST, DELETE, OPTIONS',
       'access-control-allow-headers': 'authorization, content-type, x-todo-browser, x-todo-claim',
       'access-control-max-age': '86400'
     });

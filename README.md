@@ -8,7 +8,7 @@ Everything lives in one file, `index.html`. No build step, no dependencies, no a
 
 In your browser's local storage for this site only, and nothing about your tasks is in this repository. Use **Back up** in the footer to download a JSON copy, and **Restore** to load one (for example, to move to another browser). After moving, open the connect link in the new browser: it takes over the phone summary, and the old browser's footer says it moved.
 
-The one exception is the optional morning summary below. Once it's connected, a copy of your open tasks that have a deadline (title, client, deadline, priority) is kept on your own Cloudflare Worker, plus a count of tasks waiting on a client. Notes, finished tasks and tasks without a deadline stay in the browser. The morning notification itself passes through the public ntfy.sh server, which keeps it for about 12 hours; anyone who knows the channel name could read it, so treat that name like a password.
+The one exception is the optional morning summary below (and the calendar import, which reads your calendar through the same Worker). Once it's connected, a copy of your open tasks that have a deadline (title, client, deadline, priority) is kept on your own Cloudflare Worker, plus a count of tasks waiting on a client. Notes, finished tasks and tasks without a deadline stay in the browser. The morning notification itself passes through the public ntfy.sh server, which keeps it for about 12 hours; anyone who knows the channel name could read it, so treat that name like a password.
 
 ## Morning summary on your phone
 
@@ -46,7 +46,25 @@ curl -X POST https://<worker address>/test -H "authorization: Bearer <SYNC_KEY>"
 
 Add `?dry=1` to check without sending (it answers with the title only). To delete the Worker's copy by hand: `npx wrangler kv key delete tasks --binding TODO --remote`.
 
-`npm test` in `worker/` checks the summary text and timing; `npm run dev` runs the Worker locally on port 8787 (secrets for that come from `worker/.dev.vars`, where `DEBUG_TEXT=1` makes `/test` return the full text).
+`npm test` in `worker/` checks the summary text and timing and the calendar reading; `npm run dev` runs the Worker locally on port 8787 (secrets for that come from `worker/.dev.vars`, where `DEBUG_TEXT=1` makes `/test` return the full text).
+
+## Work events from Google Calendar
+
+Events from your Google Calendar can come in as tasks by themselves. Write a line starting with **work** in an event's description, followed by the client if there is one: "Work Lizard" or "work: Harbor Dental" gives a task for that client; a plain "work" gives one with no client. "Homework", "work-life" or "need to work on it" don't count.
+
+- The task gets the event's name, its day as the deadline and Normal priority. Its notes say "From your calendar, 10:00" (or "all day"), then the event's location and the rest of its description.
+- The list looks 30 days ahead. A repeating event comes in one occurrence at a time: the next one appears once the last one's day is over. Cancelled occurrences, and invitations you declined or haven't answered, are left out.
+- Each event comes in once. Ticking or deleting its task never brings it back, and one you already typed in yourself (same name and day) isn't added again. If you move an event after it came in, the task keeps its old date.
+- The list checks when the page opens and about once an hour after that, and says what it added (with Undo) the next time you look at it. The footer shows "Calendar import on", or "Calendar link not working" if Google stops accepting the link.
+- It uses the same connection as the phone summary, so it needs the connect link, and Turn off stops it too. Imported tasks are ordinary tasks, so they're in the morning summary as well.
+
+Setup: in Google Calendar on the web, open Settings, pick the calendar under "Settings for my calendars", and copy **Secret address in iCal format** from "Integrate calendar". Then, in `worker/`:
+
+```bash
+npx wrangler secret put CALENDAR_ICS
+```
+
+and paste the address. The Worker reads the calendar from there each time the list asks; nothing from it is stored on the Worker. The address gives read access to the whole calendar, so keep it out of chats and notes; **Reset** next to it in Google Calendar makes an old one useless (then store the new one the same way).
 
 ## Clocks
 
