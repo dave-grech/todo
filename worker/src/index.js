@@ -74,15 +74,16 @@ export default {
       return new Response(null, { status: 204, headers });
     }
 
-    // POST /test sends today's summary now; ?dry=1 doesn't send. Only the title
-    // (date and counts) comes back, so the key alone can't read the task list.
+    // POST /test sends today's summary now, with a test tube instead of the usual
+    // emoji; ?dry=1 doesn't send. Only the title (the counts) comes back, so the key
+    // alone can't read the task list.
     const data = await stored(env);
     if (!data) return json({ error: 'no tasks yet' }, 404, headers);
     const note = summary(data, new Date());
     const send = searchParams.get('dry') !== '1';
     if (send) {
       try {
-        await notify(env, { ...note, title: `Test · ${note.title}` });
+        await notify(env, { ...note, tags: ['test_tube'] });
       } catch (e) {
         return json({ ok: false, error: String(e && e.message) }, 502, headers);
       }
@@ -122,60 +123,153 @@ export async function morning(env, now) {
 
 export function pausedNote(data) {
   const last = localParts(new Date(data.at), data.tz).key;
+  // One line on the phone: a locale with a long date label falls back to en-GB,
+  // and a label that already ends in a period ("Sa., 10. Jan.") gets no second one.
+  let label = dayLabel(last, data.lang);
+  if (len(`Your list last synced ${label}.`) > LINE) label = dayLabel(last, FALLBACK_LANG);
   return {
     title: 'Morning summary paused',
-    message: `Your to-do list hasn't synced since ${dayLabel(last, data.lang)}. Open it on your computer. If its footer doesn't show the phone summary, open your connect link again.`
+    tags: ['pause_button'],
+    priority: 3,
+    message: [
+      `Your list last synced ${label}${label.endsWith('.') ? '' : '.'}`,
+      'Open the list on your computer.',
+      'No phone summary in its footer?',
+      'Open your connect link again.'
+    ].join('\n')
   };
 }
 
 /* ---------- Summary text ---------- */
 
+// Laid out for the iPhone lock screen, which shows the bold title and about four
+// body lines before folding. Every task gets exactly one line, so those four lines
+// are four tasks. ntfy shows the tag as an emoji before the title: an orange
+// diamond when anything is overdue, a yellow circle otherwise (the favicon's two
+// states). Priority is never printed; it sets the order.
+const LINE = 37;      // characters that fit on one body line at the default text size
+const LINE_WIDE = 33; // for lines with 8+ capitals, which run wider
+const CLIENT_MAX = 16;
+const CLIENT_DOT = ' · '; // no-break spaces keep "· Client" together if a line wraps anyway
+const SMALL_WORDS = new Set(['a', 'an', 'and', 'at', 'by', 'for', 'from', 'in', 'of', 'on', 'or', 'the', 'to', 'with']);
+
 export function summary(data, now) {
   const today = localParts(now, data.tz).key;
-  const lang = data.lang;
   // Same order as the app's groups: higher priority first, then earlier deadline.
-  const overdue = data.tasks.filter(x => x.d < today).sort((a, b) => b.p - a.p || cmp(a.d, b.d));
   const due = data.tasks.filter(x => x.d === today).sort((a, b) => b.p - a.p);
-  const line = x => x.t + (x.c ? ` · ${x.c}` : '');
+  const overdue = data.tasks.filter(x => x.d < today).sort((a, b) => b.p - a.p || cmp(a.d, b.d));
+  const note = {
+    title: (due.length ? `${due.length} due today` : 'Nothing due today') + (overdue.length ? ` · ${overdue.length} overdue` : ''),
+    tags: [overdue.length ? 'large_orange_diamond' : 'yellow_circle'],
+    priority: due.length || overdue.length ? 3 : 2 // a day with nothing to do arrives silently
+  };
+  const tail = data.waiting ? ['', `${data.waiting} waiting on client`] : [];
 
-  const counts = [];
-  if (due.length) counts.push(`${due.length} due today`);
-  if (overdue.length) counts.push(`${overdue.length} overdue`);
-  const title = `${dayLabel(today, lang)} · ${counts.length ? counts.join(', ') : 'Nothing due today'}`;
-
-  // Today's tasks first: they're what the lock screen shows, and if a long list
-  // has to be cut, the overdue tail goes before anything due today.
-  const lines = [
-    ...due.map(x => `• ${line(x)}${x.p === 3 ? ' · High' : ''}`),
-    ...overdue.map(x => {
-      const late = daysBetween(x.d, today);
-      return `• ${line(x)} · ${late === 1 ? 'due yesterday' : `${late} days late`}`;
-    })
-  ];
-
-  if (!lines.length) {
-    const next = data.tasks.filter(x => x.d > today).sort((a, b) => cmp(a.d, b.d) || b.p - a.p)[0];
-    lines.push(next
-      ? `Next: ${line(next)}, ${daysBetween(today, next.d) === 1 ? 'tomorrow' : dayLabel(next.d, lang, next.d.slice(0, 4) !== today.slice(0, 4))}`
-      : 'No deadlines coming up.');
+  if (due.length || overdue.length) {
+    // Today's tasks first, no header. "Overdue" heads the late ones only when both
+    // show; with nothing due the title already says so.
+    return { ...note, message: fit([{ items: due }, { head: due.length ? 'Overdue' : '', items: overdue }], tail) };
   }
 
-  const tail = data.waiting ? ['', `Waiting on client: ${data.waiting}`] : [];
-  return { title, message: fit(lines, tail) };
+  const later = data.tasks.filter(x => x.d > today);
+  if (!later.length) return { ...note, message: ['No deadlines coming up.', ...tail].join('\n') };
+  const next = later.reduce((min, x) => (x.d < min ? x.d : min), later[0].d);
+  const when = daysBetween(today, next) === 1 ? 'tomorrow' : dayLabel(next, data.lang, next.slice(0, 4) !== today.slice(0, 4));
+  const onNext = later.filter(x => x.d === next).sort((a, b) => b.p - a.p);
+  const lines = [`Next due ${when}`, ...onNext.slice(0, 3).map(item)];
+  if (onNext.length > 3) lines.push(`+${onNext.length - 3} more`);
+  return { ...note, message: [...lines, ...tail].join('\n') };
 }
 
-// Keep the message under ntfy's text limit, ending with "+N more" if cut.
-function fit(lines, tail) {
-  const bytes = s => new TextEncoder().encode(s).length;
-  const all = [...lines, ...tail].join('\n');
-  if (bytes(all) <= MAX_MESSAGE_BYTES) return all;
-  const kept = [];
-  for (const l of lines) {
-    const more = `+${lines.length - kept.length - 1} more`;
-    if (bytes([...kept, l, more, ...tail].join('\n')) > MAX_MESSAGE_BYTES) break;
-    kept.push(l);
+// Keep the message under MAX_MESSAGE_BYTES. Lines go from the end (the overdue
+// tail first) and "+N more" takes their place; a header goes with its first item.
+const encoder = new TextEncoder();
+const bytes = s => encoder.encode(s).length;
+function fit(groups, tail) {
+  const rows = groups.flatMap(g => g.items.map((x, i) => ({ head: i === 0 ? g.head : '', x })));
+  const end = tail.length ? `\n${tail.join('\n')}` : '';
+  const out = [];
+  let size = bytes(end);
+  const lines = i => (rows[i].head ? [rows[i].head, item(rows[i].x)] : [item(rows[i].x)]);
+  for (let i = 0; i < rows.length; i++) {
+    const add = lines(i);
+    const addSize = bytes(add.join('\n')) + (out.length ? 1 : 0);
+    const left = rows.length - i - 1;
+    // This row must fit along with a "+N more" for whatever comes after it...
+    if (size + addSize + (left ? bytes(`\n+${left} more`) : 0) > MAX_MESSAGE_BYTES) {
+      // ...unless everything left fits as it is. This stops at the first row
+      // over the limit, so it never lays out more than the limit can hold.
+      const rest = [];
+      let restSize = size;
+      for (let j = i; j < rows.length && restSize <= MAX_MESSAGE_BYTES; j++) {
+        const more = lines(j);
+        restSize += bytes(more.join('\n')) + (out.length || rest.length ? 1 : 0);
+        rest.push(...more);
+      }
+      if (restSize <= MAX_MESSAGE_BYTES) return [...out, ...rest].join('\n') + end;
+      out.push(`+${rows.length - i} more`);
+      break;
+    }
+    out.push(...add);
+    size += addSize;
   }
-  return [...kept, `+${lines.length - kept.length} more`, ...tail].join('\n');
+  return out.join('\n') + end;
+}
+
+// "• Title · Client" on one line. The title is shortened to make room; the client
+// is never dropped, so a line without one means the task has no client. It's left
+// out only when the line as shown already names it ("Invoice MSSP").
+function item(x) {
+  const bare = line(x.t, '');
+  if (!x.c || hasWord(bare, x.c)) return bare;
+  const client = len(x.c) > CLIENT_MAX ? [...x.c].slice(0, CLIENT_MAX - 1).join('') + '…' : x.c;
+  return line(x.t, CLIENT_DOT + client);
+}
+
+// Lay the line out at LINE; if what's printed has 8+ capitals, lay it out again narrower.
+function line(title, after) {
+  const at = width => `• ${shorten(title, width - 2 - len(after))}${after}`;
+  const first = at(LINE);
+  return (first.match(/\p{Lu}/gu) || []).length >= 8 ? at(LINE_WIDE) : first;
+}
+
+function shorten(title, room) {
+  const chars = [...title];
+  if (chars.length <= room) return title;
+  let cut = chars.slice(0, room - 1);
+  const plain = cut.join('').trimEnd();
+  // End on a whole word when that loses only a few letters.
+  if (chars[room - 1] !== ' ') {
+    const space = cut.lastIndexOf(' ');
+    if (space > 0 && cut.length - space <= 6) cut = cut.slice(0, space);
+  }
+  // Then tidy the end: no dangling punctuation, open bracket or little word.
+  let s = cut.join('');
+  for (let before; before !== s;) {
+    before = s;
+    s = s.replace(/[\s,.;:\/&+\-·(]+$/u, '');
+    if ((s.match(/\(/g) || []).length > (s.match(/\)/g) || []).length) s = s.slice(0, s.lastIndexOf('('));
+    const words = s.split(' ');
+    if (words.length > 1 && SMALL_WORDS.has(words[words.length - 1].toLowerCase())) s = words.slice(0, -1).join(' ');
+  }
+  return (len(s) < 12 ? plain : s) + '…';
+}
+
+const len = s => [...s].length;
+// Whole-word, case-insensitive search. One shared pattern: building a Unicode
+// regex per client costs about half a millisecond each, too much for the cron's CPU budget.
+const WORD_CHAR = /[\p{L}\p{M}\p{N}]/u;
+const isWordChar = c => c !== '' && WORD_CHAR.test(c);
+function hasWord(text, word) {
+  const t = text.toLowerCase(), w = word.toLowerCase();
+  if (!w) return false;
+  for (let i = t.indexOf(w); i !== -1; i = t.indexOf(w, i + 1)) {
+    const before = i ? [...t.slice(Math.max(0, i - 2), i)].pop() : '';
+    const cp = t.codePointAt(i + w.length);
+    const after = cp === undefined ? '' : String.fromCodePoint(cp);
+    if (!isWordChar(before) && !isWordChar(after)) return true;
+  }
+  return false;
 }
 
 /* ---------- Dates ---------- */
@@ -247,11 +341,11 @@ function sendHour(env) {
 
 // Tries up to three times over a few seconds; a brief ntfy hiccup shouldn't cost
 // the morning summary (the cron also retries every 15 minutes for three hours).
-export async function notify(env, { title, message }, waits = [1000, 3000]) {
+export async function notify(env, { title, message, tags, priority }, waits = [1000, 3000]) {
   if (!env.NTFY_TOPIC) throw new Error('NTFY_TOPIC is not set');
   const headers = { 'content-type': 'application/json' };
   if (env.NTFY_TOKEN) headers.authorization = `Bearer ${env.NTFY_TOKEN}`;
-  const body = JSON.stringify({ topic: env.NTFY_TOPIC, title, message, click: env.APP_URL || undefined });
+  const body = JSON.stringify({ topic: env.NTFY_TOPIC, title, message, tags, priority, click: env.APP_URL || undefined });
   let problem = '';
   for (let attempt = 0; attempt <= waits.length; attempt++) {
     if (attempt) await new Promise(r => setTimeout(r, waits[attempt - 1]));

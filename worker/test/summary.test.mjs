@@ -20,33 +20,72 @@ const data = clean(base);
 
 // 08:00 in Malta on Fri 27 Nov 2026 is 07:00 UTC.
 const fri8 = new Date(Date.UTC(2026, 10, 27, 7, 0));
+const dot = ' · '; // the client follows a no-break-space dot
 let s = summary(data, fri8);
-assert.equal(s.title, 'Fri 27 Nov · 2 due today, 2 overdue');
-// Today's tasks first (High first), then overdue by priority, then oldest.
+assert.equal(s.title, '2 due today · 2 overdue');
+assert.deepEqual(s.tags, ['large_orange_diamond']);
+assert.equal(s.priority, 3);
+// Today's tasks first (High first), then "Overdue" by priority, then oldest.
+// Every line fits one phone line, so long titles are shortened.
 assert.equal(s.message, [
-  '• Review staging links · Harbor Dental · High',
-  '• Swap hero photo · Bluefin Roofing',
-  '• Send homepage revisions · Harbor Dental · 2 days late',
-  '• Fix footer · due yesterday',
+  `• Review staging…${dot}Harbor Dental`,
+  `• Swap hero photo${dot}Bluefin Roofing`,
+  'Overdue',
+  `• Send homepage…${dot}Harbor Dental`,
+  '• Fix footer',
   '',
-  'Waiting on client: 2'
+  '2 waiting on client'
 ].join('\n'));
+// Only overdue: no header, the title already says nothing is due.
+s = summary(clean({ ...base, waiting: 0, tasks: [base.tasks[3]] }), fri8);
+assert.equal(s.title, 'Nothing due today · 1 overdue');
+assert.equal(s.message, '• Fix footer');
+// Due today and nothing late: yellow, not orange.
+s = summary(clean({ ...base, waiting: 0, tasks: [base.tasks[0]] }), fri8);
+assert.equal(s.title, '1 due today');
+assert.deepEqual([s.tags, s.priority], [['yellow_circle'], 3]);
+
+// Line shapes, one task at a time.
+const line = (t, c = '') => summary(clean({ ...base, waiting: 0, tasks: [{ t, c, d: '2026-11-27', p: 2 }] }), fri8).message;
+assert.equal(line('Invoice MSSP', 'MSSP'), '• Invoice MSSP');                                  // client already in the title
+assert.equal(line('call harbor dental about photos', 'Harbor Dental'), '• call harbor dental about photos');
+assert.equal(line('Alexander letter', 'Alex'), `• Alexander letter${dot}Alex`);                // only whole words count
+assert.equal(line('Logo', 'Mediterranean Sailing School'), `• Logo${dot}Mediterranean S…`);   // long client: 15 + "…"
+assert.equal(line('Email the photographer about the shoot and the invoice'), '• Email the photographer about…'); // no dangling "the"
+assert.equal(line('Prepare launch checklist (with the developer and client)'), '• Prepare launch checklist…'); // no open bracket
+assert.equal(line('ABC Website QA For NYC Office HVAC Team Rollout'), '• ABC Website QA For NYC Office…'); // capitals: 33
+assert.equal(line('Supercalifragilisticexpialidocious-and-more-words-here'), '• Supercalifragilisticexpialidocious…');
+assert.equal(line('🎄 Christmas card designs for every single client this year', 'Personal'), `• 🎄 Christmas card design…${dot}Personal`);
+// The client stays when the cut removes its only mention.
+assert.equal(line('Send the final revised homepage copy to Harbor Dental', 'Harbor Dental'), `• Send the final…${dot}Harbor Dental`);
+// Capitals are counted in the line as printed, client included.
+assert.equal(line('Update the homepage hero section with new photos', 'HVAC NYC LLC'), `• Update the home…${dot}HVAC NYC LLC`);
+assert.equal(line('Send Monthly SEO Report', 'Harbor Dental'), `• Send Monthly SEO…${dot}Harbor Dental`);
+// Whole words in any script: marks belong to the word, astral letters too.
+assert.equal(line('Análisis de datos para el informe'.normalize('NFD'), 'Ana'), `• ${'Análisis de datos para el'.normalize('NFD')}…${dot}Ana`);
+assert.equal(line('राम को फ़ोन करें', 'राम'), '• राम को फ़ोन करें');
+assert.equal(line('रामू को फ़ोन करें', 'राम'), `• रामू को फ़ोन करें${dot}राम`);
+assert.equal(line('\u{20000}Acme logo', 'Acme'), `• \u{20000}Acme logo${dot}Acme`);
+assert.equal(line('Logo for A&A', 'A&A'), '• Logo for A&A');
+for (const l of summary(data, fri8).message.split('\n')) assert.ok([...l].length <= 37, l);
+
+// Nothing due or late: the next deadline, silently.
+s = summary(clean({ ...base, waiting: 0, tasks: [base.tasks[4]] }), fri8);
+assert.equal(s.title, 'Nothing due today');
+assert.deepEqual([s.tags, s.priority], [['yellow_circle'], 2]);
+assert.equal(s.message, `Next due Wed 2 Dec\n• Plan Q1 posts${dot}Bluefin Roofing`);
+s = summary(clean({ ...base, waiting: 0, tasks: [1, 2, 3, 4, 5].map(i => ({ t: `Call ${i}`, c: i === 1 ? 'A' : '', d: '2026-11-28', p: i === 4 ? 3 : 2 })) }), fri8);
+assert.equal(s.message, `Next due tomorrow\n• Call 4\n• Call 1${dot}A\n• Call 2\n+2 more`);
 // A deadline in another year says so.
 s = summary(clean({ ...base, waiting: 0, tasks: [{ t: 'Renew domain', c: '', d: '2027-11-30', p: 2 }] }), fri8);
-assert.equal(s.message, 'Next: Renew domain, Tue, 30 Nov 2027');
-
-// Nothing due: shows the next deadline.
-s = summary(clean({ ...base, waiting: 0, tasks: [base.tasks[4]] }), fri8);
-assert.equal(s.title, 'Fri 27 Nov · Nothing due today');
-assert.equal(s.message, 'Next: Plan Q1 posts · Bluefin Roofing, Wed 2 Dec');
-s = summary(clean({ ...base, waiting: 0, tasks: [{ t: 'Call', c: 'A', d: '2026-11-28', p: 2 }] }), fri8);
-assert.equal(s.message, 'Next: Call · A, tomorrow');
+assert.equal(s.message, 'Next due Tue, 30 Nov 2027\n• Renew domain');
 s = summary(clean({ ...base, waiting: 1, tasks: [] }), fri8);
-assert.equal(s.message, 'No deadlines coming up.\n\nWaiting on client: 1');
+assert.equal(s.message, 'No deadlines coming up.\n\n1 waiting on client');
+assert.equal(s.priority, 2);
 
 // US locale and New York time: 08:00 there is 13:00 UTC, still Friday.
-s = summary(clean({ ...base, tz: 'America/New_York', lang: 'en-US' }), new Date(Date.UTC(2026, 10, 27, 13)));
-assert.equal(s.title, 'Fri, Nov 27 · 2 due today, 2 overdue');
+s = summary(clean({ ...base, tz: 'America/New_York', lang: 'en-US', tasks: [base.tasks[4]] }), new Date(Date.UTC(2026, 10, 27, 13)));
+assert.match(s.message, /^Next due Wed, Dec 2\n/);
 
 // Day boundary follows the task list's time zone, not UTC: 23:30 UTC Thu is Fri 00:30 in Malta.
 assert.deepEqual(localParts(new Date(Date.UTC(2026, 10, 26, 23, 30)), 'Europe/Malta'), { key: '2026-11-27', hour: 0 });
@@ -54,10 +93,11 @@ assert.deepEqual(localParts(new Date(Date.UTC(2026, 10, 26, 23, 30)), 'Europe/Ma
 assert.equal(localParts(new Date(Date.UTC(2026, 6, 1, 6)), 'Europe/Malta').hour, 8);
 
 // Long lists are cut under the limit with a count of what's left.
+const bytes = t => new TextEncoder().encode(t).length;
 const many = clean({ ...base, tasks: Array.from({ length: 200 }, (_, i) => ({ t: `Task number ${i} with a fairly long title here`, c: 'Client', d: '2026-11-27', p: 2 })) });
 s = summary(many, fri8);
-assert.ok(new TextEncoder().encode(s.message).length <= 3000);
-assert.match(s.message, /\+\d+ more\n\nWaiting on client: 2$/);
+assert.ok(bytes(s.message) <= 3000);
+assert.match(s.message, /\n\+\d+ more\n\n2 waiting on client$/);
 const shown = s.message.split('\n').filter(l => l.startsWith('• ')).length;
 assert.equal(Number(/\+(\d+) more/.exec(s.message)[1]) + shown, 200);
 // A long overdue backlog never pushes today's tasks out.
@@ -66,8 +106,34 @@ const backlog = clean({ ...base, tasks: [
   { t: 'Ship the launch', c: 'Harbor Dental', d: '2026-11-27', p: 3 }
 ] });
 s = summary(backlog, fri8);
-assert.ok(s.message.startsWith('• Ship the launch · Harbor Dental · High\n'));
-assert.match(s.message, /\+\d+ more/);
+assert.ok(s.message.startsWith(`• Ship the launch${dot}Harbor Dental\nOverdue\n• Old follow-up`));
+assert.ok(bytes(s.message) <= 3000);
+assert.equal(Number(/\n\+(\d+) more\n/.exec(s.message)[1]) + s.message.split('\n').filter(l => l.startsWith('• ')).length, 121);
+// Wide characters: the cap is in bytes, not characters.
+s = summary(clean({ ...base, waiting: 0, tasks: Array.from({ length: 300 }, (_, i) => ({ t: `🎄🎁 ${i} ✨✨✨✨✨✨✨✨✨✨✨✨✨✨✨✨`, c: '日本語のクライアント', d: '2026-11-26', p: 2 })) }), fri8);
+assert.ok(bytes(s.message) <= 3000, bytes(s.message));
+assert.match(s.message, /\n\+\d+ more$/);
+// A body that fits isn't cut, even when the last line is tiny.
+{
+  const tasks = Array.from({ length: 332 }, (_, i) => ({ t: `T${String(i).padStart(3, '0')}`, c: '', d: '2026-11-27', p: 2 }));
+  tasks.push({ t: 'A', c: '', d: '2026-11-27', p: 1 });
+  for (let pad = 0; pad < 12; pad++) {
+    tasks[0].t = 'T000' + 'x'.repeat(pad);
+    const full = tasks.map(x => `• ${x.t}`).join('\n');
+    if (bytes(full) > 3000) break;
+    assert.equal(summary(clean({ ...base, waiting: 0, tasks }), fri8).message, full);
+  }
+}
+// 2000 tasks with 2000 different clients stay well inside the cron's CPU budget.
+const big = clean({ ...base, tasks: Array.from({ length: 2000 }, (_, i) => ({ t: `Follow up on item ${i} with the client before Friday`, c: `Client ${i}`, d: '2026-11-20', p: 1 + (i % 3) })) });
+let t0 = performance.now();
+s = summary(big, fri8);
+assert.ok(performance.now() - t0 < 10, `took ${performance.now() - t0}ms`);
+assert.ok(bytes(s.message) <= 3000);
+const short = clean({ ...base, tasks: Array.from({ length: 2000 }, (_, i) => ({ t: `t${i}`, c: `t${i}`, d: '2026-11-20', p: 2 })) });
+t0 = performance.now();
+s = summary(short, fri8);
+assert.ok(performance.now() - t0 < 10, `took ${performance.now() - t0}ms`);
 
 // Validation drops junk and caps fields.
 const c = clean({ tz: 'Mars/Base', lang: 'zz-!!', waiting: -3, tasks: [{ t: '  a  b ', d: '2026-11-27', p: 9 }, { t: 'no date' }, { t: '', d: '2026-11-27' }, null] });
@@ -93,6 +159,7 @@ assert.equal(await morning(env, new Date(Date.UTC(2026, 10, 27, 10))), 'not time
 assert.equal(await morning(env, new Date(Date.UTC(2026, 10, 28, 9))), 'sent');       // Sat 10:00 catch-up
 assert.equal(sent.length, 2);
 assert.equal(sent[0].topic, 'x');
+assert.deepEqual([sent[0].title, sent[0].tags, sent[0].priority], ['2 due today · 2 overdue', ['large_orange_diamond'], 3]);
 // A failed send isn't marked as sent, so the next hour retries.
 globalThis.fetch = async () => ({ ok: false, status: 500, text: async () => 'down' });
 await assert.rejects(morning(env, new Date(Date.UTC(2026, 10, 29, 7))));
@@ -114,10 +181,14 @@ assert.equal(sent.length, 1);
 // /test returns only the title unless DEBUG_TEXT is on.
 let r = await (await call('POST', '/test?dry=1')).json();
 assert.equal(r.message, undefined);
-assert.match(r.title, /^\w{3} \d{1,2} \w{3} · /);
+assert.match(r.title, /^(\d+ due today|Nothing due today)( · \d+ overdue)?$/);
 env.DEBUG_TEXT = '1';
 r = await (await call('POST', '/test?dry=1')).json();
-assert.match(r.message, /Waiting on client: 2$/);
+assert.match(r.message, /\n\n2 waiting on client$/);
+// A real /test send looks like the morning one, with a test tube instead of the usual emoji.
+sent.length = 0;
+assert.equal((await call('POST', '/test')).status, 200);
+assert.deepEqual([sent[0].title, sent[0].tags], [r.title, ['test_tube']]);
 delete env.DEBUG_TEXT;
 
 // Half-hour time zones get the summary at 08:00 local, not 08:30 (cron runs every 15 minutes).
@@ -136,7 +207,16 @@ assert.equal(await morning(env, new Date(Date.UTC(2026, 10, 27, 7))), 'sent');  
 kv.delete('sent');
 assert.equal(await morning(env, new Date(Date.UTC(2026, 10, 28, 7))), 'paused notice'); // 8 days
 assert.equal(sent[1].title, 'Morning summary paused');
-assert.equal(sent[1].message, "Your to-do list hasn't synced since Fri 20 Nov. Open it on your computer. If its footer doesn't show the phone summary, open your connect link again.");
+assert.equal(sent[1].message, 'Your list last synced Fri 20 Nov.\nOpen the list on your computer.\nNo phone summary in its footer?\nOpen your connect link again.');
+assert.deepEqual([sent[1].tags, sent[1].priority], [['pause_button'], 3]);
+// Every paused line fits one phone line in any locale, with no double period.
+for (const lang of ['en-US', 'en-GB', 'pt-BR', 'de-DE', 'fr-FR', 'lv-LV', 'fa-IR', 'ar']) {
+  for (let day = 0; day < 365; day += 5) {
+    const p = pausedNote({ ...clean({ ...base, lang, tasks: [] }), at: Date.UTC(2026, 0, 1 + day, 10) });
+    for (const l of p.message.split('\n')) assert.ok([...l].length <= 37 && !l.endsWith('..'), `${lang}: ${l}`);
+  }
+}
+assert.equal(pausedNote({ ...clean({ ...base, lang: 'de-DE', tasks: [] }), at: Date.UTC(2026, 0, 10, 10) }).message.split('\n')[0], 'Your list last synced Sa., 10. Jan.');
 assert.equal(await morning(env, new Date(Date.UTC(2026, 10, 29, 7))), 'paused');        // next day: nothing
 assert.equal(sent.length, 2);
 // A fresh sync resumes it.

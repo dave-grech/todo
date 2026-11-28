@@ -55,6 +55,7 @@ Light: `--shadow-sm` on the composer at rest, `--shadow-md` when it is open and 
 - **Theme toggle:** 36px icon button at the top right of the header, moon in light mode, sun in dark. Theme is set before first paint from `todo.prefs.v1` (no flash), and switches with a View Transitions crossfade.
 - **Toast:** dark pill at the bottom center with one action (Undo, Show all, Connect, Remove). Cmd+Z only ever triggers Undo.
 - **Footer:** two quiet lines at the left (storage and backup; phone summary status with Turn off, shown only once connected), keyboard shortcuts at the right. Secondary text, underlined text buttons.
+- **Phone summary:** one plain-text ntfy push laid out for the iPhone lock screen (bold title, about four body lines of 37 characters). Title is the counts in the app's own words, after the favicon's two states as an emoji: 🔶 when anything is overdue, 🟡 otherwise. One line per task, "• Title · Client" with no-break spaces around the dot; titles are shortened with "…" to fit one line; the client is never dropped (one over 16 characters is cut to 15 and "…"), and is left out when the title already names it. Today's tasks first with no header, then "Overdue" (only when both show). Priority, dates and lateness are never printed. Days with nothing due or overdue show the next deadline and arrive silently.
 
 ## Motion
 
