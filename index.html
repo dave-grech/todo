@@ -2740,6 +2740,7 @@ svg { display: block; flex: none; }
   // A browser that keeps a list of its own never turns into a phone view.
   const VIEW_EVERY = 5 * 60 * 1000;
   let viewBusy = null;
+  let upToDateUntil = 0; // a tapped Refresh that found nothing new says so for a moment
 
   function cleanCopy(c) {
     if (!c || typeof c !== 'object' || !Array.isArray(c.tasks)) return null;
@@ -2833,7 +2834,7 @@ svg { display: block; flex: none; }
     status.textContent = text;
     status.classList.toggle('is-problem', problem);
     if (viewBusy) { btn.setAttribute('aria-disabled', 'true'); btn.textContent = 'Checking…'; }
-    else { btn.removeAttribute('aria-disabled'); btn.textContent = 'Refresh'; }
+    else { btn.removeAttribute('aria-disabled'); btn.textContent = Date.now() < upToDateUntil ? 'Up to date' : 'Refresh'; }
   }
   // Opened from its Home Screen icon (no address bar, its own storage).
   const standalone = () => navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
@@ -2897,11 +2898,20 @@ svg { display: block; flex: none; }
       if (!view) return;
       keepViewHash();
       // Rebuild the rows only when something changed, so a screen reader keeps its place.
-      if (JSON.stringify([view.copy, view.error]) !== before) showView();
+      const changed = JSON.stringify([view.copy, view.error]) !== before;
+      // A tapped Refresh that finds the same copy says so, or it looks like nothing happened.
+      const same = manual && outcome === 'ok' && !changed;
+      if (same) { upToDateUntil = Date.now() + 2500; setTimeout(renderViewBar, 2600); }
+      if (changed) showView();
       else renderViewBar();
       if (outcome === 'key') dropPush(); // a cut-off phone stops its notifications too
       else setupPush();
-      if (manual) announce(outcome === 'ok' ? 'List refreshed' : outcome === 'offline' || outcome === 'error' ? "Couldn't refresh the list" : $('#view-status').textContent);
+      if (manual) {
+        announce(same ? `Up to date. Nothing new since ${view.copy && view.copy.at ? syncedLabel(view.copy.at) : 'the last sync'}`
+          : outcome === 'ok' ? 'List refreshed'
+          : outcome === 'offline' || outcome === 'error' ? "Couldn't refresh the list"
+          : $('#view-status').textContent);
+      }
     });
     renderViewBar();
     return viewBusy;
