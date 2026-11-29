@@ -7,6 +7,11 @@
 <meta name="description" content="A calm to-do list for client work.">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" id="theme-color" content="#f7f6f1">
+<!-- Added to an iPhone's Home Screen (the phone view), it opens like an app, named To-do, with the favicon's tile. -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="To-do">
+<link rel="apple-touch-icon" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAAEXElEQVR4nOzdPY4cRRjH4QJMArEDAgSpU8h8DK6AkOAIyLHPAJLvQMQNkEM73RRiEmTJjmmprZXl3f98VHX3Vlc/T2BZ8kY7P/f0VL3T9ejNy6cF7vNpgUAcROIgEgeROIjEQSQOInEQiYNIHETiIBIHkTiIxEEkDiJxEImDSBxE4iASB5E4iMRBJA4icRCJg0gcROIgEgeROIjEQSQOInEQiYNIHETiIBIHkTiIxEEkDiJxEImDSBxE4iASB5E4iMRBJA4icRCJg0gcROIgEgeROIjEQSQOInEQiYNIHETiIHpU2Nzrm3cv/vh3+st3T76Y/vzph8elS5+8efm0sJWpiTmLj0x9dJiIK8d2fnn+z6ubt/f+01xMb32IYyPTy5/KuP2B0lkfbki3kN5N7v5Y6Yk4VndhGbPpXrV0QxzruqqM0tnFwz3Hiq4tozfiWEtdGfPKRyfEsYq9XzNm4lheSxldfZQVx8KGKaOIY1m3myYVOlxBF8dipjJ+fv53qfL9ky/trQyrpYzJb8++Kf0RxwIay/j92belS+JYQGMZXa1tfEgcraaN+FKr5zKKOBqdGNE4q/MyijhatJQxfTbpvIwijmqNZXQ7N/ohcdQ4O9Z1wl7KKOKo0LhAvpcyijiudZwyijiucqgySudjgvM+VidjlUcro/R55ZibuL3je1Hez+xPu1MP9fHvgGWUDr/xdnqf4kF+0ccso/R25Ti7g7X9N39ayuhzI/5yfcVxyQ7Wln00ltHnRvzlOorj8hvPbfpoGesaoIzSVRxXrTmu3UfjWNcAZZSdXjlm6/Ux5FhXhX0vgq3Rx6hjXRU6WgSre40X//rQqGNdFUZYPl/w+jHwWFeFjq4c0292upUrVRa5fow91lWhr72V6VbuofoYfqyrQncbby3vDtV9HGGsq0J3cUz/BVtu+Cv6OMhYV4XPfv3x69KZrx5/Pr25/PnXf6XKvF5y4dvTYTfVLtFjHGWrPpRxWqdxlPX7UMZZ/cZR1uxDGZfoOo6yTh/KuFDvcZSl+1DG5fbxHNKlPt8eeayrwp5OTWjcL51e3er1jGFGNK6ypycYN14/lHGtnT3eurGPCocto+zx2ecb93HYMspOH4y/WR8jjXVV2OupCRv0MeSIxlV2fKTGqn0oo+z9vJWV+lDGbPeH8Szex6hjXRVGOKlpwT6OtkB+2iDHeC3ShzI+Ms4Zb419KOOuoQ4ArO5DGfca7XTIij6UkQx4dOhVfSjjhDHPlb2wD2WcNuyhw2f7UMZZexr2qXN3+mue6bLSddb4ccxe37x7dfP2AR9WuUdHiYMKw95z0E4cROIgEgeROIjEQSQOInEQiYNIHETiIBIHkTiIxEEkDiJxEImDSBxE4iASB5E4iMRBJA4icRCJg0gcROIgEgeROIjEQSQOInEQiYNIHETiIBIHkTiIxEEkDiJxEImDSBxE4iASB5E4iMRBJA4icRCJg0gcROIgEgeROIj+BwAA//+FwP4BAAAABklEQVQDALuV7DkqB+wGAAAAAElFTkSuQmCC">
 <script>
   // Set the theme before first paint so there is no flash.
   (function () {
@@ -14,6 +19,10 @@
     try { t = (JSON.parse(localStorage.getItem('todo.prefs.v1') || '{}') || {}).theme; } catch (e) {}
     if (t !== 'light' && t !== 'dark') t = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
     document.documentElement.setAttribute('data-theme', t);
+    // The phone's read-only view hides the editing controls before first paint too.
+    var v = /^#view=/.test(location.hash);
+    try { v = v || !!localStorage.getItem('todo.view.v1'); } catch (e) {}
+    if (v) document.documentElement.classList.add('is-view');
   })();
 </script>
 <link rel="icon" id="favicon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23f2c53a'/%3E%3Cpath d='M9.5 16.5l4.5 4.5 8.5-9' fill='none' stroke='%23282110' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
@@ -795,6 +804,38 @@ svg { display: block; flex: none; }
   .shortcuts { display: none !important; }
 }
 
+/* ---------- Phone view (read only) ---------- */
+.is-view .composer,
+.is-view #saved-row,
+.is-view #phone-row,
+.is-view .shortcuts { display: none !important; }
+.foot #view-foot[hidden] { display: none; }
+.view-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-4);
+  border-radius: var(--radius);
+  background: var(--sunken);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.view-bar[hidden] { display: none; }
+.view-status { margin: 0; min-width: 0; line-height: 1.4; }
+.view-status.is-problem { color: var(--late); font-weight: 550; }
+.view-bar .btn { flex: none; height: 2.5rem; color: var(--ink); }
+.view-bar .btn:hover { background: var(--hover); }
+.view-bar .btn[aria-disabled="true"] { color: var(--ink-2); }
+.client-name { max-width: 11rem; overflow: hidden; text-overflow: ellipsis; }
+.is-view .task-row { cursor: default; grid-template-columns: minmax(0, 1fr) auto; }
+.is-view .task:not(.is-open) .task-row:hover { background: none; }
+@media (max-width: 600px) {
+  .is-view .task-row { grid-template-columns: minmax(0, 1fr); }
+  .is-view .task-meta { grid-column: 1; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
@@ -830,6 +871,11 @@ svg { display: block; flex: none; }
 
   <div class="notice" id="notice" role="alert" hidden></div>
 
+  <div class="view-bar" id="view-bar" hidden>
+    <p class="view-status" id="view-status"></p>
+    <button type="button" class="btn" id="view-refresh">Refresh</button>
+  </div>
+
   <form class="composer" id="composer" aria-label="Add a task" autocomplete="off" novalidate>
     <div class="composer-line">
       <svg class="plus" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 6.5v7M6.5 10h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
@@ -856,7 +902,7 @@ svg { display: block; flex: none; }
 
   <footer class="foot">
     <div class="foot-main">
-      <p>
+      <p id="saved-row">
         <span id="saved-label">Saved in this browser</span>
         <button type="button" class="linkish" id="backup-btn">Back up</button>
         <button type="button" class="linkish" id="restore-btn">Restore</button>
@@ -864,6 +910,10 @@ svg { display: block; flex: none; }
       <p id="phone-row" hidden>
         <span id="phone-label">Phone summary on</span>
         <button type="button" class="linkish" id="phone-off">Turn off</button>
+      </p>
+      <p id="view-foot" hidden>
+        <span>This phone shows tasks with a deadline. Tasks without one, and those waiting on a client, stay on your Mac, where all changes are made.</span>
+        <button type="button" class="linkish" id="view-remove">Remove from this browser</button>
       </p>
     </div>
     <p class="shortcuts" aria-label="Keyboard shortcuts">
@@ -889,6 +939,7 @@ svg { display: block; flex: none; }
   const STORE_KEY = 'todo.v1';
   const PREFS_KEY = 'todo.prefs.v1';
   const SYNC_KEY = 'todo.sync.v1';
+  const VIEW_STORE = 'todo.view.v1';
   const DAY = 86400000;
 
   /* ================= DOM helpers ================= */
@@ -996,6 +1047,7 @@ svg { display: block; flex: none; }
   /* ================= State ================= */
   let storageOk = true;
   let state = { tasks: [] };
+  let view = null; // the phone's read-only copy: { url, key, copy, error, checkedAt }
   let prefs = { doneOpen: false, lastBackup: null, theme: null };
   const ui = {
     openId: null,
@@ -1073,7 +1125,7 @@ svg { display: block; flex: none; }
   }
 
   function save() {
-    if (!storageOk) return;
+    if (!storageOk || view) return; // the phone view never keeps tasks of its own
     try {
       localStorage.setItem(STORE_KEY, JSON.stringify({ version: 1, tasks: state.tasks }));
       queueSync();
@@ -1213,16 +1265,16 @@ svg { display: block; flex: none; }
     const open = state.tasks.filter(x => !x.done && !x.waiting);
     const overdue = open.filter(x => x.due && x.due < t).length;
     const dueToday = open.filter(x => x.due === t).length;
-    const waiting = state.tasks.filter(x => !x.done && x.waiting).length;
+    const waiting = view ? (view.copy ? view.copy.waiting : 0) : state.tasks.filter(x => !x.done && x.waiting).length;
 
     const summary = $('#summary');
     summary.textContent = '';
     const parts = [];
-    if (state.tasks.some(x => !x.done)) {
+    if (state.tasks.some(x => !x.done) || waiting) {
       parts.push(document.createTextNode(dueToday ? `${dueToday} due today` : 'Nothing due today'));
       if (overdue) parts.push(h('span', { class: 'late' }, `${overdue} overdue`));
       if (waiting) parts.push(document.createTextNode(`${waiting} waiting on client`));
-    } else if (state.tasks.length) {
+    } else if (state.tasks.length || (view && view.copy)) {
       parts.push(document.createTextNode('All clear'));
     }
     parts.forEach((p, i) => { if (i) summary.append(' · '); summary.append(p); });
@@ -1371,7 +1423,8 @@ svg { display: block; flex: none; }
   function metaEl(x, gid, t) {
     const m = h('div', { class: 'task-meta' });
     if (x.meeting && !x.done) m.append(meetingEl(x));
-    if (x.client && !ui.filter) {
+    if (x.client && view) m.append(h('span', { class: 'client-name' }, x.client));
+    else if (x.client && !ui.filter) {
       m.append(h('button', {
         type: 'button',
         class: 'client-link',
@@ -1402,6 +1455,10 @@ svg { display: block; flex: none; }
   function taskEl(x, gid, t) {
     const completing = ui.completing.has(x.id);
     const li = h('li', { class: 'task' + (x.done && !completing ? ' is-done' : '') + (completing ? ' is-completing' : ''), 'data-id': x.id });
+    if (view) {
+      li.append(h('div', { class: 'task-row' }, h('span', { class: 'task-main' }, h('span', { class: 'task-title' }, x.title)), metaEl(x, gid, t)));
+      return li;
+    }
     if (ui.openId === x.id) return openTaskEl(li, x);
     const main = h('button', { type: 'button', class: 'task-main', 'data-action': 'open', 'aria-expanded': 'false' },
       h('span', { class: 'task-title' }, x.title)
@@ -1509,6 +1566,7 @@ svg { display: block; flex: none; }
   }
 
   function emptyEl(doneCount) {
+    if (view) return viewEmptyEl();
     if (!state.tasks.length) {
       return h('div', { class: 'empty' },
         h('h2', null, 'Your list is empty'),
@@ -1964,7 +2022,7 @@ svg { display: block; flex: none; }
 
   list.addEventListener('click', e => {
     const target = e.target instanceof Element ? e.target : null;
-    if (!target) return;
+    if (!target || view) return;
     const li = target.closest('.task');
     const id = li && li.dataset.id;
     const actionEl = target.closest('[data-action]');
@@ -2031,7 +2089,7 @@ svg { display: block; flex: none; }
       }
       return;
     }
-    if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (typing || view || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === 'n' || e.key === 'N' || e.key === '/') {
       e.preventDefault();
       if (ui.openId) closeCard();
@@ -2111,12 +2169,18 @@ svg { display: block; flex: none; }
     renderList();
     updateSavedLabel();
     composerControls.sync({});
+    if (view) renderViewBar(); // "synced 07:15" becomes "synced yesterday 07:15"
   }
   setInterval(checkDay, 30000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) checkDay(); });
   window.addEventListener('focus', checkDay);
 
   window.addEventListener('storage', e => {
+    if (view) {
+      if (e.key === VIEW_STORE) viewFromStorage();
+      else if (e.key === PREFS_KEY) { prefs = loadPrefs(); applyTheme(false); }
+      return;
+    }
     if (e.key === STORE_KEY) {
       state = load();
       if (ui.openId && !find(ui.openId)) { ui.openId = null; ui.openSnapshot = null; }
@@ -2142,6 +2206,7 @@ svg { display: block; flex: none; }
   });
 
   window.addEventListener('pageshow', e => {
+    if (e.persisted && view) { viewFromStorage(); refreshView(); return; }
     if (e.persisted) { state = load(); refreshClients(); renderHeader(); renderList({ force: true, animate: false }); }
   });
 
@@ -2436,20 +2501,36 @@ svg { display: block; flex: none; }
   // after "#", which the browser never sends to GitHub. It only takes effect
   // after pressing Connect (a click, never Cmd+Z), so a link from someone else
   // can't quietly copy tasks.
+  // Connect and phone links both carry { u: Worker address, k: key } as base64url JSON.
+  function workerOrigin(u) {
+    try {
+      const url = new URL(u);
+      const local = url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname);
+      return url.protocol === 'https:' || local ? url.origin : null;
+    } catch (e) { return null; }
+  }
+  const goodKey = k => typeof k === 'string' && /^[\x21-\x7e]{16,512}$/.test(k); // printable ASCII, so it fits a header
+  function parseLink(b64url) {
+    if (!/^[A-Za-z0-9_-]+$/.test(b64url)) return null;
+    try {
+      const b64 = b64url.replace(/-/g, '+').replace(/_/g, '/');
+      const o = JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)));
+      const url = o && workerOrigin(o.u);
+      return url && goodKey(o.k) ? { url, key: o.k } : null;
+    } catch (e) { return null; }
+  }
+  const linkPayload = cfg => btoa(JSON.stringify({ u: cfg.url, k: cfg.key })).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
   function readConnectLink() {
     const m = /^#connect=([A-Za-z0-9_-]+)$/.exec(location.hash);
     if (!m) return false;
     history.replaceState(null, '', location.pathname + location.search);
-    let cfg = null;
-    try {
-      const b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
-      const o = JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)));
-      const url = new URL(o.u);
-      const local = url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname);
-      if ((url.protocol === 'https:' || local) && typeof o.k === 'string' && o.k.length >= 16) {
-        cfg = { url: url.origin, key: o.k };
-      }
-    } catch (e) { /* fall through */ }
+    if (view) {
+      keepViewHash();
+      toast('This browser shows the read-only phone view. To keep your list here instead, use Remove from this browser at the bottom first.');
+      return true;
+    }
+    const cfg = parseLink(m[1]);
     if (!cfg) {
       toast("That connect link isn't complete. Copy the whole link and open it again.");
       return true;
@@ -2488,7 +2569,11 @@ svg { display: block; flex: none; }
     return true;
   }
 
-  window.addEventListener('hashchange', readConnectLink);
+  window.addEventListener('hashchange', () => {
+    // A phone link opened in a tab that's already showing the page: start over with it.
+    if (/^#view=/.test(location.hash) && !(view && location.hash === `#view=${linkPayload(view)}`)) { location.reload(); return; }
+    readConnectLink();
+  });
   window.addEventListener('online', () => pushSync());
   document.addEventListener('visibilitychange', () => { if (!document.hidden && readSync()) pushSync(); });
   // Closing the tab right after an edit: send what's pending without waiting.
@@ -2636,17 +2721,233 @@ svg { display: block; flex: none; }
 
   document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(showCalendarAdds, 300); });
 
+  /* ================= Phone view ================= */
+  // A read-only copy of the list for the phone. A phone link (#view=...) carries
+  // the Worker's address and VIEW_KEY, which can only read the copy the Mac keeps
+  // there (open tasks with a deadline). The link stays in the address bar, so a
+  // Home Screen icon made from the page keeps it: on iPhone, Home Screen apps don't
+  // share storage with Safari. Nothing here is ever saved as a task or synced back.
+  // A browser that keeps a list of its own never turns into a phone view.
+  const VIEW_EVERY = 5 * 60 * 1000;
+  let viewBusy = null;
+
+  function cleanCopy(c) {
+    if (!c || typeof c !== 'object' || !Array.isArray(c.tasks)) return null;
+    return {
+      at: Number.isFinite(c.at) ? c.at : 0,
+      waiting: Number.isInteger(c.waiting) && c.waiting > 0 ? Math.min(c.waiting, 9999) : 0,
+      tasks: c.tasks.slice(0, 2000)
+        .filter(x => x && typeof x.t === 'string' && x.t.trim() && isKey(x.d))
+        .map(x => ({
+          t: x.t.slice(0, 500),
+          c: typeof x.c === 'string' ? x.c.slice(0, 80) : '',
+          d: x.d,
+          p: [1, 2, 3].includes(x.p) ? x.p : 2,
+          m: typeof x.m === 'string' && HM.test(x.m) ? x.m : null
+        }))
+    };
+  }
+  function readView() {
+    try {
+      const v = JSON.parse(localStorage.getItem(VIEW_STORE) || 'null');
+      const url = v && workerOrigin(v.url);
+      if (url && url === v.url && goodKey(v.key)) {
+        return {
+          url, key: v.key,
+          copy: cleanCopy(v.copy),
+          error: ['key', 'none', 'offline', 'error'].includes(v.error) ? v.error : null,
+          checkedAt: Number.isFinite(v.checkedAt) ? v.checkedAt : 0
+        };
+      }
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+  function writeView(v) {
+    try { localStorage.setItem(VIEW_STORE, JSON.stringify(v)); } catch (e) { /* the link in the address bar still works */ }
+  }
+  function hasOwnList() {
+    if (readSync()) return true;
+    let raw = null;
+    try { raw = localStorage.getItem(STORE_KEY); } catch (e) { return false; }
+    if (!raw) return false;
+    try {
+      const d = JSON.parse(raw);
+      const l = Array.isArray(d) ? d : d && d.tasks;
+      return !Array.isArray(l) || l.length > 0;
+    } catch (e) { return true; } // unreadable, but still someone's list
+  }
+  function keepViewHash() {
+    const want = `#view=${linkPayload(view)}`;
+    if (location.hash !== want) history.replaceState(null, '', location.pathname + location.search + want);
+  }
+
+  // Tasks as the list draws them. Ids come from the content, so a refresh only
+  // animates rows that actually moved; the copy's own order breaks ties.
+  function viewTasks(copy) {
+    if (!copy) return [];
+    const seen = new Map();
+    return sanitize(copy.tasks.map((x, i) => {
+      const base = `v|${x.d}|${x.c}|${x.t}`;
+      const n = (seen.get(base) || 0) + 1;
+      seen.set(base, n);
+      return {
+        id: n > 1 ? `${base}|${n}` : base,
+        title: x.t, client: x.c, due: x.d, priority: x.p,
+        meeting: x.m ? { time: x.m } : null,
+        createdAt: new Date(i * 1000).toISOString()
+      };
+    }));
+  }
+
+  function syncedLabel(ms) {
+    const d = new Date(ms);
+    const ago = diffDays(keyOf(d), todayKey());
+    if (ago === 0) return fmtHour.format(d);
+    if (ago === 1) return `yesterday ${fmtHour.format(d)}`;
+    return d.getFullYear() === new Date().getFullYear() ? fmtShort.format(d) : fmtShortYear.format(d);
+  }
+  function renderViewBar() {
+    const status = $('#view-status');
+    const btn = $('#view-refresh');
+    const c = view.copy;
+    let text = 'Getting your list…';
+    let problem = false;
+    if (view.error === 'key') { text = 'This phone link no longer works'; problem = true; }
+    else if (view.error === 'none') { text = 'Nothing synced from your Mac'; problem = true; }
+    else if (view.error === 'offline') { text = c ? `Offline · showing the copy synced ${syncedLabel(c.at)}` : "Can't reach your list"; problem = !c; }
+    else if (view.error === 'error') { text = c ? `Couldn't refresh · showing the copy synced ${syncedLabel(c.at)}` : "Couldn't read your list"; problem = !c; }
+    else if (c) text = c.at ? `Read only · synced ${syncedLabel(c.at)}` : 'Read only';
+    status.textContent = text;
+    status.classList.toggle('is-problem', problem);
+    if (viewBusy) { btn.setAttribute('aria-disabled', 'true'); btn.textContent = 'Checking…'; }
+    else { btn.removeAttribute('aria-disabled'); btn.textContent = 'Refresh'; }
+  }
+  // Opened from its Home Screen icon (no address bar, its own storage).
+  const standalone = () => navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
+  function viewEmptyEl() {
+    const empty = (title, text) => h('div', { class: 'empty' }, h('h2', null, title), h('p', null, text));
+    if (view.error === 'key') {
+      return empty('This link no longer works', standalone()
+        ? 'It may be an old one. Open a new phone link in Safari and add that to your Home Screen, then delete this icon.'
+        : 'It may be an old one. Make a new phone link on your Mac and open it here.');
+    }
+    if (view.error === 'none') return empty('Nothing here yet', "Your Mac hasn't sent a copy of your list. Is the phone summary turned on there?");
+    if (!view.copy && view.error === 'offline') return empty("Can't reach your list", 'Check your connection, then tap Refresh.');
+    if (!view.copy && view.error === 'error') return empty("Couldn't read your list", "Your Worker didn't answer as expected. It may need its latest version deployed.");
+    if (!view.copy) return h('div', { class: 'empty' });
+    return empty('All clear', 'Nothing with a deadline on your list.');
+  }
+
+  function showView(animate = true) {
+    state = { tasks: viewTasks(view.copy) };
+    renderHeader();
+    renderList({ animate });
+    renderViewBar();
+  }
+  // Another tab, or the page coming back from the back-forward cache.
+  function viewFromStorage() {
+    const v = readView();
+    if (!v) return;
+    view = v;
+    keepViewHash();
+    showView();
+  }
+
+  function refreshView(manual) {
+    if (!view) return Promise.resolve();
+    if (viewBusy) return viewBusy;
+    const { url, key } = view;
+    const before = JSON.stringify([view.copy, view.error]);
+    let outcome = 'offline';
+    viewBusy = (async () => {
+      let res = null;
+      let body = null;
+      try {
+        res = await fetch(`${url}/tasks`, { headers: { authorization: `Bearer ${key}` }, cache: 'no-store' });
+        body = await res.json().catch(() => null);
+      } catch (e) { res = null; }
+      const cur = readView() || view;
+      if (cur.url !== url || cur.key !== key) { view = cur; return; } // a newer link took over meanwhile
+      const next = { ...cur, checkedAt: Date.now() };
+      if (res && res.ok && cleanCopy(body)) { next.copy = cleanCopy(body); next.error = null; outcome = 'ok'; }
+      // A rejected key or a deleted copy also clears what this phone kept.
+      else if (res && (res.status === 401 || res.status === 403)) { next.copy = null; next.error = 'key'; outcome = 'key'; }
+      else if (res && res.status === 404 && body && body.error === 'no tasks') { next.copy = null; next.error = 'none'; outcome = 'none'; }
+      // An answer that isn't the list (an older Worker without GET /tasks, say) keeps the copy.
+      else if (res) { next.error = 'error'; outcome = 'error'; }
+      else next.error = 'offline';
+      view = next;
+      writeView(next);
+    })().catch(() => {}).finally(() => {
+      viewBusy = null;
+      if (!view) return;
+      keepViewHash();
+      // Rebuild the rows only when something changed, so a screen reader keeps its place.
+      if (JSON.stringify([view.copy, view.error]) !== before) showView();
+      else renderViewBar();
+      if (manual) announce(outcome === 'ok' ? 'List refreshed' : outcome === 'offline' || outcome === 'error' ? "Couldn't refresh the list" : $('#view-status').textContent);
+    });
+    renderViewBar();
+    return viewBusy;
+  }
+
+  const viewDue = ms => view && view.error !== 'key' && !document.hidden && Date.now() - view.checkedAt > ms;
+  document.addEventListener('visibilitychange', () => { if (viewDue(30000)) refreshView(); });
+  window.addEventListener('focus', () => { if (viewDue(30000)) refreshView(); });
+  window.addEventListener('online', () => { if (view) refreshView(); });
+  setInterval(() => { if (viewDue(VIEW_EVERY)) refreshView(); }, 60000);
+  $('#view-refresh').addEventListener('click', () => { if (!viewBusy) refreshView(true); });
+  // A phone link opened in the wrong browser: back to a normal, empty list (open the link again to undo).
+  $('#view-remove').addEventListener('click', () => {
+    try { localStorage.removeItem(VIEW_STORE); } catch (e) { /* ignore */ }
+    history.replaceState(null, '', location.pathname + location.search);
+    location.reload();
+  });
+
+  // Decides at load whether this browser is a phone view. True if it is.
+  function startView() {
+    const m = /^#view=(.*)$/.exec(location.hash);
+    const link = m ? parseLink(m[1]) : null;
+    const notView = msg => {
+      document.documentElement.classList.remove('is-view');
+      if (m) history.replaceState(null, '', location.pathname + location.search);
+      if (msg) toast(msg);
+      return false;
+    };
+    if (hasOwnList()) {
+      return notView(m ? 'This browser keeps your list, so the phone link does nothing here. Open it on your phone.' : '');
+    }
+    let cfg = readView();
+    if (link && !(cfg && cfg.url === link.url && cfg.key === link.key)) {
+      cfg = { url: link.url, key: link.key, copy: null, error: null, checkedAt: 0 };
+      writeView(cfg);
+    }
+    if (!cfg) return notView(m ? "That phone link isn't complete. Copy the whole link and open it again." : '');
+    if (m && !link) toast("That phone link isn't complete, so this shows the one opened before.");
+    view = cfg;
+    document.documentElement.classList.add('is-view');
+    $('#view-bar').hidden = false;
+    $('#view-foot').hidden = false;
+    $('#view-remove').hidden = standalone(); // there, deleting the icon is the way out
+    keepViewHash();
+    showView(false);
+    refreshView();
+    return true;
+  }
+
   /* ================= Boot ================= */
-  state = load();
   prefs = loadPrefs();
   applyTheme(false);
   tickClocks();
-  refreshClients();
-  renderHeader();
-  renderList({ animate: false });
-  updateSavedLabel();
-  renderPhone();
-  if (!readConnectLink()) pushSync().then(() => pullCalendar(true)); // opening the page checks now
+  if (!startView()) {
+    state = load();
+    refreshClients();
+    renderHeader();
+    renderList({ animate: false });
+    updateSavedLabel();
+    renderPhone();
+    if (!readConnectLink()) pushSync().then(() => pullCalendar(true)); // opening the page checks now
+  }
   if (navigator.storage && navigator.storage.persist) {
     navigator.storage.persisted().then(p => { if (!p) navigator.storage.persist(); }).catch(() => {});
   }

@@ -16,8 +16,11 @@
 // GET /calendar returns the work events from a Google Calendar (see calendar.js),
 // which the page adds as tasks.
 //
+// GET /tasks hands the copy back to the phone's read-only view. It takes its own
+// key, VIEW_KEY, which opens nothing else; SYNC_KEY can't read the copy back.
+//
 // Secrets (wrangler secret put): SYNC_KEY, NTFY_TOPIC, optional NTFY_TOKEN,
-// optional CALENDAR_ICS (the calendar's secret iCal address).
+// optional CALENDAR_ICS (the calendar's secret iCal address), optional VIEW_KEY.
 // Vars (wrangler.toml): SEND_HOUR, ALLOWED_ORIGINS, optional APP_URL (tap target),
 // NTFY_SERVER, DEBUG_TEXT ("1" lets POST /test return the summary text; local dev only).
 
@@ -43,10 +46,18 @@ export default {
 
     const { pathname, searchParams } = new URL(request.url);
     const route = `${request.method} ${pathname.replace(/\/+$/, '') || '/'}`;
-    if (!['PUT /tasks', 'DELETE /tasks', 'POST /test', 'GET /calendar'].includes(route)) {
+    if (!['PUT /tasks', 'DELETE /tasks', 'POST /test', 'GET /calendar', 'GET /tasks'].includes(route)) {
       return json({ error: 'not found' }, 404, headers);
     }
-    if (!(await authorized(request, env))) return json({ error: 'unauthorized' }, 401, headers);
+    const viewing = route === 'GET /tasks';
+    if (!(await authorized(request, viewing ? viewKey(env) : env.SYNC_KEY))) return json({ error: 'unauthorized' }, 401, headers);
+
+    if (viewing) {
+      const fresh = { ...headers, 'cache-control': 'no-store' };
+      const data = await stored(env);
+      if (!data) return json({ error: 'no tasks' }, 404, fresh);
+      return json({ ok: true, at: data.at, waiting: data.waiting, tasks: data.tasks }, 200, fresh);
+    }
 
     const browser = request.headers.get('x-todo-browser') || '';
     const known = BROWSER_ID.test(browser);
@@ -386,12 +397,19 @@ export async function notify(env, { title, message, tags, priority }, waits = [1
   throw new Error(problem);
 }
 
-async function authorized(request, env) {
+async function authorized(request, secret) {
   const m = /^Bearer (.+)$/.exec(request.headers.get('authorization') || '');
-  if (!m || !env.SYNC_KEY) return false;
+  if (!m || !secret) return false;
   const a = new TextEncoder().encode(m[1]);
-  const b = new TextEncoder().encode(env.SYNC_KEY);
+  const b = new TextEncoder().encode(secret);
   return a.byteLength === b.byteLength && crypto.subtle.timingSafeEqual(a, b);
+}
+
+// The phone's key only reads. One that's short, or the same as SYNC_KEY (which
+// would give the phone write access), counts as not set.
+function viewKey(env) {
+  const k = env.VIEW_KEY;
+  return typeof k === 'string' && k.length >= 16 && k !== env.SYNC_KEY ? k : '';
 }
 
 function corsHeaders(request, env) {

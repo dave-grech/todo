@@ -8,7 +8,7 @@ Everything lives in one file, `index.html`. No build step, no dependencies, no a
 
 In your browser's local storage for this site only, and nothing about your tasks is in this repository. Use **Back up** in the footer to download a JSON copy, and **Restore** to load one (for example, to move to another browser). After moving, open the connect link in the new browser: it takes over the phone summary, and the old browser's footer says it moved.
 
-The one exception is the optional morning summary below (and the calendar import, which reads your calendar through the same Worker). Once it's connected, a copy of your open tasks that have a deadline (title, client, deadline, priority) is kept on your own Cloudflare Worker, plus a count of tasks waiting on a client. Notes, finished tasks and tasks without a deadline stay in the browser. The morning notification itself passes through the public ntfy.sh server, which keeps it for about 12 hours; anyone who knows the channel name could read it, so treat that name like a password.
+The one exception is the optional morning summary below (and the calendar import, which reads your calendar through the same Worker, and the phone view, which reads the Worker's copy back). Once it's connected, a copy of your open tasks that have a deadline (title, client, deadline, priority, and a meeting's start time) is kept on your own Cloudflare Worker, plus a count of tasks waiting on a client. Notes, finished tasks and tasks without a deadline stay in the browser. The morning notification itself passes through the public ntfy.sh server, which keeps it for about 12 hours; anyone who knows the channel name could read it, so treat that name like a password.
 
 ## Morning summary on your phone
 
@@ -33,6 +33,7 @@ npx wrangler kv namespace create TODO        # paste the id into wrangler.toml
 npx wrangler deploy                          # prints the Worker address
 npx wrangler secret put SYNC_KEY             # from .secrets.local
 npx wrangler secret put NTFY_TOPIC           # from .secrets.local
+npx wrangler secret put VIEW_KEY             # optional, for the phone view below
 npm run link -- https://todo-morning.<your-subdomain>.workers.dev
 ```
 
@@ -65,6 +66,26 @@ npx wrangler secret put CALENDAR_ICS
 ```
 
 and paste the address. The Worker reads the calendar from there each time the list asks; nothing from it is stored on the Worker. The address gives read access to the whole calendar, so keep it out of chats and notes; **Reset** next to it in Google Calendar makes an old one useless (then store the new one the same way).
+
+## Your list on your phone
+
+Your phone can show the list too, read only. It's the same copy the morning summary uses: open tasks with a deadline, filed under Overdue, Today, Tomorrow and so on, with their client, priority and meeting times, plus how many tasks are waiting on a client. Tasks without a deadline, tasks waiting on a client, and notes stay on your Mac, and so does every change: nothing can be added, ticked or edited on the phone.
+
+- It's as fresh as your Mac's last sync, which happens a couple of seconds after each change while the list is open there. The bar at the top says when that was ("Read only · synced 07:15"). The phone checks when you open it, when you come back to it, every five minutes while it's open, and when you tap **Refresh**. Offline, it keeps showing the last copy it got.
+- It needs the phone summary to be on, since it reads that copy. After **Turn off** on the Mac the phone says "Nothing synced from your Mac" and drops what it had.
+- A browser that has a list of its own (your Mac) ignores phone links, and the phone view ignores connect links, so the two can't get mixed up. If a phone link was opened in the wrong browser, **Remove from this browser** at the bottom of the page turns it back into a normal, empty list.
+
+Setup: add `VIEW_KEY` to `worker/.secrets.local` (another long random string, different from `SYNC_KEY`), then in `worker/`:
+
+```bash
+npx wrangler deploy                          # if the Worker was deployed before the phone view existed
+npx wrangler secret put VIEW_KEY
+npm run phone -- https://todo-morning.<your-subdomain>.workers.dev --send
+```
+
+The second command sends a notification to your phone through ntfy. Tap it to open the list in Safari, then tap Share and **Add to Home Screen**: the icon opens it like an app, named To-do. Without `--send` the command prints the link instead.
+
+The link holds `VIEW_KEY`, which can only read the copy, never change it, and stays in the address bar so the Home Screen icon keeps it (an iPhone gives Home Screen apps their own storage, separate from Safari). The notification stays on ntfy.sh for about 12 hours. To cut a phone off, store a new `VIEW_KEY` the same way: the old link stops working, and the phone wipes its copy the next time it opens online. Then send a new link, add it to the Home Screen again and delete the old icon.
 
 ## Clocks
 
