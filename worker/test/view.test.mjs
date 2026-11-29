@@ -38,7 +38,7 @@ assert.equal(r.status, 200);
 assert.equal(r.headers.get('cache-control'), 'no-store');
 assert.equal(r.headers.get('access-control-allow-origin'), ORIGIN);
 const got = await r.json();
-assert.deepEqual(Object.keys(got).sort(), ['at', 'ok', 'tasks', 'waiting']);
+assert.deepEqual(Object.keys(got).sort(), ['at', 'ok', 'ongoing', 'tasks', 'waiting']);
 assert.equal(got.waiting, 2);
 assert.ok(Number.isFinite(got.at) && got.at > 0);
 assert.deepEqual(got.tasks, [

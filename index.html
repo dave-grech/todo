@@ -422,7 +422,8 @@ svg { display: block; flex: none; }
 .btn-primary { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .btn-primary:hover { background: var(--accent-hover); color: var(--on-accent); }
 .btn-primary:active { background: var(--accent-hover); transform: translateY(0.5px); }
-.btn-wait[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; box-shadow: inset 0 0 0 1px var(--accent-strong); }
+.btn-wait[aria-pressed="true"],
+.btn-ongoing[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; box-shadow: inset 0 0 0 1px var(--accent-strong); }
 .btn-delete:hover { background: var(--late-soft); color: var(--late); }
 
 /* ---------- Filter bar ---------- */
@@ -984,6 +985,7 @@ svg { display: block; flex: none; }
     clock: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.75V8l2.25 1.5"/></svg>',
     chevron: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5"/></svg>',
     person: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="5.5" r="2.75"/><path d="M2.75 13.75c.8-2.6 2.85-4 5.25-4s4.45 1.4 5.25 4"/></svg>',
+    span: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.75 4.75v6.5M13.25 4.75v6.5M2.75 8h10.5"/></svg>',
     link: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6.75 9.25a2.75 2.75 0 0 0 3.9 0l2.1-2.1a2.75 2.75 0 0 0-3.9-3.9l-.6.6"/><path d="M9.25 6.75a2.75 2.75 0 0 0-3.9 0l-2.1 2.1a2.75 2.75 0 0 0 3.9 3.9l.6-.6"/></svg>'
   };
   function icon(name) {
@@ -1092,6 +1094,7 @@ svg { display: block; flex: none; }
         notes,
         meeting: meetingOf(t, notes),
         waiting,
+        ongoing: !!t.ongoing,
         waitingSince: waiting ? (isKey(t.waitingSince) ? t.waitingSince : todayKey()) : null,
         done: !!t.done,
         doneAt: t.done && typeof t.doneAt === 'string' && keyOfIso(t.doneAt) ? t.doneAt : (t.done ? new Date().toISOString() : null),
@@ -1172,6 +1175,7 @@ svg { display: block; flex: none; }
       notes: '',
       meeting: null,
       waiting: false,
+      ongoing: false,
       waitingSince: null,
       done: false,
       doneAt: null,
@@ -1238,12 +1242,16 @@ svg { display: block; flex: none; }
     { id: 'week', label: 'This week' },
     { id: 'nextweek', label: 'Next week' },
     { id: 'later', label: 'Later' },
+    { id: 'ongoing', label: 'Ongoing' },
     { id: 'none', label: 'No deadline' }
   ];
   const groupLabel = id => (GROUPS.find(g => g.id === id) || { label: 'Waiting on client' }).label;
 
   function bucketOf(t, today) {
     if (t.waiting) return 'waiting';
+    // Ongoing: its deadline is when it ends, so it stays here until that day, then
+    // files like any task (Today, then Overdue).
+    if (t.ongoing && (!t.due || t.due > today)) return 'ongoing';
     if (!t.due) return 'none';
     const d = diffDays(today, t.due);
     if (d < 0) return 'overdue';
@@ -1263,6 +1271,10 @@ svg { display: block; flex: none; }
     ((a.due || '9999') < (b.due || '9999') ? -1 : (a.due || '9999') > (b.due || '9999') ? 1 : 0) ||
     (meetAt(a) && meetAt(b) ? (meetAt(a) < meetAt(b) ? -1 : meetAt(a) > meetAt(b) ? 1 : 0) : meetAt(a) ? -1 : meetAt(b) ? 1 : 0) ||
     byCreated(a, b);
+  // Ongoing: the one ending soonest first (no end date last), then priority.
+  const byEnd = (a, b) =>
+    ((a.due || '9999') < (b.due || '9999') ? -1 : (a.due || '9999') > (b.due || '9999') ? 1 : 0) ||
+    (b.priority - a.priority) || byCreated(a, b);
   const byWaiting = (a, b) =>
     ((a.waitingSince || '') < (b.waitingSince || '') ? -1 : (a.waitingSince || '') > (b.waitingSince || '') ? 1 : 0) ||
     byUrgency(a, b);
@@ -1276,14 +1288,17 @@ svg { display: block; flex: none; }
     const overdue = open.filter(x => x.due && x.due < t).length;
     const dueToday = open.filter(x => x.due === t).length;
     const waiting = view ? (view.copy ? view.copy.waiting : 0) : state.tasks.filter(x => !x.done && x.waiting).length;
+    // The phone's copy carries ongoing tasks with a deadline; the ones without come as a count.
+    const ongoing = open.filter(x => x.ongoing && (!x.due || x.due > t)).length + (view && view.copy ? view.copy.ongoing : 0);
 
     const summary = $('#summary');
     summary.textContent = '';
     const parts = [];
-    if (state.tasks.some(x => !x.done) || waiting) {
+    if (state.tasks.some(x => !x.done) || waiting || ongoing) {
       parts.push(document.createTextNode(dueToday ? `${dueToday} due today` : 'Nothing due today'));
       if (overdue) parts.push(h('span', { class: 'late' }, `${overdue} overdue`));
       if (waiting) parts.push(document.createTextNode(`${waiting} waiting on client`));
+      if (ongoing) parts.push(document.createTextNode(`${ongoing} ongoing`));
     } else if (state.tasks.length || (view && view.copy)) {
       parts.push(document.createTextNode('All clear'));
     }
@@ -1366,7 +1381,7 @@ svg { display: block; flex: none; }
 
     for (const g of GROUPS) {
       const items = buckets.get(g.id);
-      if (items.length) list.append(groupEl(g, items.sort(byUrgency), t));
+      if (items.length) list.append(groupEl(g, items.sort(g.id === 'ongoing' ? byEnd : byUrgency), t));
     }
     const waiting = buckets.get('waiting');
     if (waiting.length) list.append(groupEl({ id: 'waiting', label: 'Waiting on client' }, waiting.sort(byWaiting), t));
@@ -1418,6 +1433,11 @@ svg { display: block; flex: none; }
 
   function dueText(x, gid, t) {
     if (!x.due) return null;
+    if (gid === 'ongoing') {
+      const d = diffDays(t, x.due);
+      const end = d === 1 ? 'tomorrow' : d < 7 ? fmtWeekday.format(dateOf(x.due)) : dateLabel(x.due);
+      return { text: `Until ${end}`, late: false, sr: 'Ongoing ', title: `Ongoing until ${fmtLong.format(dateOf(x.due))}` };
+    }
     if (gid === 'today' || gid === 'tomorrow') return null;
     const d = diffDays(t, x.due);
     if (gid === 'overdue') return { text: cap(rtf.format(d, 'day')), late: true, title: `Was due ${fmtLong.format(dateOf(x.due))}` };
@@ -1457,7 +1477,7 @@ svg { display: block; flex: none; }
       ));
     }
     const due = dueText(x, gid, t);
-    if (due) m.append(h('span', { class: 'due' + (due.late ? ' is-late' : ''), title: due.title }, h('span', { class: 'sr-only' }, due.late ? 'Overdue, ' : 'Due '), due.text));
+    if (due) m.append(h('span', { class: 'due' + (due.late ? ' is-late' : ''), title: due.title }, h('span', { class: 'sr-only' }, due.sr || (due.late ? 'Overdue, ' : 'Due ')), due.text));
     m.append(prioEl(x.priority));
     return m;
   }
@@ -1552,6 +1572,18 @@ svg { display: block; flex: none; }
       renderHeader();
     });
 
+    // Ongoing: runs until its deadline, filed under Ongoing until then.
+    const ongoingBtn = h('button', { type: 'button', class: 'btn btn-ongoing', 'aria-pressed': String(!!x.ongoing), title: 'Runs until its deadline: kept under Ongoing until that day' }, icon('span'), 'Ongoing');
+    ongoingBtn.addEventListener('click', () => {
+      const t = find(x.id);
+      if (!t) return;
+      const o = !t.ongoing;
+      updateTask(x.id, { ongoing: o });
+      ongoingBtn.setAttribute('aria-pressed', String(o));
+      renderHeader();
+      announce(o ? (t.due ? `Ongoing until ${fmtLong.format(dateOf(t.due))}` : 'Ongoing') : 'No longer ongoing');
+    });
+
     const delBtn = h('button', { type: 'button', class: 'btn btn-delete' }, 'Delete');
     delBtn.addEventListener('click', () => deleteTask(x.id));
     const closeBtn = h('button', { type: 'button', class: 'btn' }, 'Close');
@@ -1563,7 +1595,7 @@ svg { display: block; flex: none; }
         notes,
         links,
         controls,
-        h('div', { class: 'ed-actions' }, x.done ? null : waitBtn, h('span', { class: 'spacer' }), delBtn, closeBtn)
+        h('div', { class: 'ed-actions' }, x.done ? null : waitBtn, x.done ? null : ongoingBtn, h('span', { class: 'spacer' }), delBtn, closeBtn)
       )
     );
     return li;
@@ -2354,8 +2386,10 @@ svg { display: block; flex: none; }
       tz: Intl.DateTimeFormat().resolvedOptions().timeZone || null,
       lang: locale,
       waiting: state.tasks.filter(t => !t.done && t.waiting).length,
+      // Ongoing tasks without an end date have no place in a dated copy, so they go as a count.
+      ongoing: state.tasks.filter(t => !t.done && !t.waiting && t.ongoing && !t.due).length,
       tasks: state.tasks.filter(t => !t.done && !t.waiting && t.due).sort(byUrgency)
-        .map(t => ({ t: t.title, c: t.client, d: t.due, p: t.priority, ...(t.meeting && t.meeting.time ? { m: t.meeting.time } : {}) }))
+        .map(t => ({ t: t.title, c: t.client, d: t.due, p: t.priority, ...(t.meeting && t.meeting.time ? { m: t.meeting.time } : {}), ...(t.ongoing ? { o: 1 } : {}) }))
     });
   }
   // Short fingerprint of the copy last sent, so an unchanged list isn't sent again.
@@ -2747,6 +2781,7 @@ svg { display: block; flex: none; }
     return {
       at: Number.isFinite(c.at) ? c.at : 0,
       waiting: Number.isInteger(c.waiting) && c.waiting > 0 ? Math.min(c.waiting, 9999) : 0,
+      ongoing: Number.isInteger(c.ongoing) && c.ongoing > 0 ? Math.min(c.ongoing, 9999) : 0,
       tasks: c.tasks.slice(0, 2000)
         .filter(x => x && typeof x.t === 'string' && x.t.trim() && isKey(x.d))
         .map(x => ({
@@ -2754,7 +2789,8 @@ svg { display: block; flex: none; }
           c: typeof x.c === 'string' ? x.c.slice(0, 80) : '',
           d: x.d,
           p: [1, 2, 3].includes(x.p) ? x.p : 2,
-          m: typeof x.m === 'string' && HM.test(x.m) ? x.m : null
+          m: typeof x.m === 'string' && HM.test(x.m) ? x.m : null,
+          o: x.o === 1
         }))
     };
   }
@@ -2808,6 +2844,7 @@ svg { display: block; flex: none; }
         id: n > 1 ? `${base}|${n}` : base,
         title: x.t, client: x.c, due: x.d, priority: x.p,
         meeting: x.m ? { time: x.m } : null,
+        ongoing: x.o,
         createdAt: new Date(i * 1000).toISOString()
       };
     }));

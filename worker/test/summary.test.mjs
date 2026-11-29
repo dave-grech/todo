@@ -137,7 +137,7 @@ assert.ok(performance.now() - t0 < 10, `took ${performance.now() - t0}ms`);
 
 // Validation drops junk and caps fields.
 const c = clean({ tz: 'Mars/Base', lang: 'zz-!!', waiting: -3, tasks: [{ t: '  a  b ', d: '2026-11-27', p: 9 }, { t: 'no date' }, { t: '', d: '2026-11-27' }, null] });
-assert.deepEqual(c, { v: 1, tz: 'Europe/Malta', lang: 'en-GB', waiting: 0, tasks: [{ t: 'a b', c: '', d: '2026-11-27', p: 2 }] });
+assert.deepEqual(c, { v: 1, tz: 'Europe/Malta', lang: 'en-GB', waiting: 0, ongoing: 0, tasks: [{ t: 'a b', c: '', d: '2026-11-27', p: 2 }] });
 assert.equal(clean({ tasks: 'nope' }), null);
 
 // Scheduling: sends once inside the 08:00-10:59 window, never twice a day.
@@ -309,6 +309,30 @@ assert.equal(puts[0][1].expirationTtl, 30 * 86400);
   // Only a valid HH:MM is kept.
   const v = clean({ tasks: [{ t: 'a', d: '2026-11-27', m: '25:00' }, { t: 'b', d: '2026-11-27', m: '9:30' }, { t: 'c', d: '2026-11-27', m: '09:30' }, { t: 'd', d: '2026-11-27', m: 930 }] });
   assert.deepEqual(v.tasks.map(x => x.m), [undefined, undefined, '09:30', undefined]);
+}
+
+// Ongoing tasks: counted on the last line until the day they end, then listed as due.
+{
+  const o = clean({ tz: 'Europe/Malta', lang: 'en-GB', waiting: 1, ongoing: 1, tasks: [
+    { t: 'December retainer work', c: 'Lizard', d: '2026-12-31', p: 2, o: 1 },
+    { t: 'Kickoff call', c: 'Fowler', d: '2026-11-28', p: 2 },
+    { t: 'Bogus flag', c: '', d: '2026-11-30', p: 2, o: 'yes' }
+  ] });
+  assert.equal(o.ongoing, 1);
+  assert.equal(o.tasks[0].o, 1);
+  assert.equal(o.tasks[2].o, undefined, 'only o: 1 counts');
+  // Friday 27 Nov: nothing due; next due is tomorrow's call, not the ongoing task.
+  const r = summary(o, fri8);
+  assert.deepEqual(r.message.split('\n'), ['Next due tomorrow', '• Kickoff call\u00a0·\u00a0Fowler', '', '1 waiting on client · 2 ongoing']);
+  assert.equal(r.title, 'Nothing due today');
+  // Only ongoing tasks ahead: no deadlines coming up, the count still shows.
+  const only = summary(clean({ tz: 'Europe/Malta', lang: 'en-GB', waiting: 0, tasks: [{ t: 'December retainer work', c: 'Lizard', d: '2026-12-31', p: 2, o: 1 }] }), fri8);
+  assert.equal(only.message, 'No deadlines coming up.\n\n1 ongoing');
+  assert.equal(only.priority, 2);
+  // On its last day it's due like any task, and no longer counted.
+  const last = summary(clean({ tz: 'Europe/Malta', lang: 'en-GB', waiting: 0, tasks: [{ t: 'December retainer work', c: 'Lizard', d: '2026-11-27', p: 2, o: 1 }] }), fri8);
+  assert.equal(last.title, '1 due today');
+  assert.equal(last.message, '• December retainer work\u00a0·\u00a0Lizard');
 }
 
 console.log('summary tests passed');

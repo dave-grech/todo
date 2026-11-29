@@ -64,7 +64,7 @@ export default {
       const data = await stored(env);
       if (!data) return json({ error: 'no tasks' }, 404, fresh);
       const key = vapidPublic(env); // lets the phone view offer notifications
-      return json({ ok: true, at: data.at, waiting: data.waiting, tasks: data.tasks, ...(key ? { push: key } : {}) }, 200, fresh);
+      return json({ ok: true, at: data.at, waiting: data.waiting, ongoing: data.ongoing, tasks: data.tasks, ...(key ? { push: key } : {}) }, 200, fresh);
     }
 
     // PUT /push stores the phone's push subscription after a welcome notification
@@ -278,7 +278,10 @@ export function summary(data, now) {
     tags: [overdue.length ? 'large_orange_diamond' : 'yellow_circle'],
     priority: due.length || overdue.length ? 3 : 2 // a day with nothing to do arrives silently
   };
-  const tail = data.waiting ? ['', `${data.waiting} waiting on client`] : [];
+  // Ongoing tasks are counted, not listed, until the day they end (then they're due).
+  const ongoing = data.ongoing + data.tasks.filter(x => x.o && x.d > today).length;
+  const counts = [data.waiting && `${data.waiting} waiting on client`, ongoing && `${ongoing} ongoing`].filter(Boolean);
+  const tail = counts.length ? ['', counts.join(' · ')] : [];
 
   if (due.length || overdue.length) {
     // Today's tasks first, no header. "Overdue" heads the late ones only when both
@@ -287,7 +290,7 @@ export function summary(data, now) {
     return { ...note, message: fit([{ items: due, timed: true }, { head: due.length ? 'Overdue' : '', items: overdue }], tail) };
   }
 
-  const later = data.tasks.filter(x => x.d > today);
+  const later = data.tasks.filter(x => x.d > today && !x.o);
   if (!later.length) return { ...note, message: ['No deadlines coming up.', ...tail].join('\n') };
   const next = later.reduce((min, x) => (x.d < min ? x.d : min), later[0].d);
   const when = daysBetween(today, next) === 1 ? 'tomorrow' : dayLabel(next, data.lang, next.slice(0, 4) !== today.slice(0, 4));
@@ -448,11 +451,13 @@ export function clean(body) {
     tz: typeof body.tz === 'string' && validTz(body.tz) ? body.tz : FALLBACK_TZ,
     lang: typeof body.lang === 'string' && validLang(body.lang) ? body.lang : FALLBACK_LANG,
     waiting: Number.isInteger(body.waiting) && body.waiting > 0 ? Math.min(body.waiting, 9999) : 0,
+    ongoing: Number.isInteger(body.ongoing) && body.ongoing > 0 ? Math.min(body.ongoing, 9999) : 0, // ongoing tasks with no end date
     tasks: body.tasks.slice(0, 2000)
       .filter(x => x && isKey(x.d))
       .map(x => ({
         t: oneLine(x.t, 200), c: oneLine(x.c, 80), d: x.d, p: [1, 2, 3].includes(x.p) ? x.p : 2,
-        ...(typeof x.m === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(x.m) ? { m: x.m } : {}) // a meeting's start time
+        ...(typeof x.m === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(x.m) ? { m: x.m } : {}), // a meeting's start time
+        ...(x.o === 1 ? { o: 1 } : {}) // ongoing: its deadline is when it ends
       }))
       .filter(x => x.t)
   };
