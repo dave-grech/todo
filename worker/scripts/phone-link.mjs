@@ -3,7 +3,8 @@
 //   --send        sends the link to your phone through ntfy instead of printing it
 //   --page <url>  the to-do page to open (default https://dave-grech.github.io/todo/)
 // Reads VIEW_KEY (and NTFY_TOPIC, optional NTFY_TOKEN and NTFY_SERVER, for --send) from .secrets.local.
-// VIEW_KEY can only read the Worker's copy of your dated tasks, never change it.
+// VIEW_KEY reads the Worker's copy of your dated tasks and turns notifications on or
+// off for a phone; it never changes the list.
 import fs from 'node:fs';
 
 const args = process.argv.slice(2);
@@ -48,7 +49,7 @@ if (!send) {
     body: JSON.stringify({
       topic,
       title: 'Your to-do list on this phone',
-      message: 'Tap to open it, read only. To keep it, add it to your Home Screen from the Share menu in Safari.',
+      message: 'Tap to open it, read only. To keep it, add it to your Home Screen from the Share menu in Safari; opened from there, it can send you notifications too.',
       tags: ['iphone'],
       click: link
     })

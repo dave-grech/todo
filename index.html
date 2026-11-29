@@ -809,7 +809,12 @@ svg { display: block; flex: none; }
 .is-view #saved-row,
 .is-view #phone-row,
 .is-view .shortcuts { display: none !important; }
-.foot #view-foot[hidden] { display: none; }
+.foot #view-foot[hidden],
+.foot #push-row[hidden],
+.foot #push-row [hidden] { display: none; }
+.foot #push-row .btn { height: 2.5rem; background: var(--sunken); color: var(--ink); }
+.foot #push-row .btn:hover { background: var(--hover); }
+.foot #push-row .btn[aria-disabled="true"] { color: var(--ink-2); }
 .view-bar {
   display: flex;
   align-items: center;
@@ -914,6 +919,11 @@ svg { display: block; flex: none; }
       <p id="view-foot" hidden>
         <span>This phone shows tasks with a deadline. Tasks without one, and those waiting on a client, stay on your Mac, where all changes are made.</span>
         <button type="button" class="linkish" id="view-remove">Remove from this browser</button>
+      </p>
+      <p id="push-row" hidden>
+        <span id="push-label"></span>
+        <button type="button" class="btn" id="push-on">Turn on</button>
+        <button type="button" class="linkish" id="push-off">Turn off</button>
       </p>
     </div>
     <p class="shortcuts" aria-label="Keyboard shortcuts">
@@ -2723,7 +2733,7 @@ svg { display: block; flex: none; }
 
   /* ================= Phone view ================= */
   // A read-only copy of the list for the phone. A phone link (#view=...) carries
-  // the Worker's address and VIEW_KEY, which can only read the copy the Mac keeps
+  // the Worker's address and VIEW_KEY, which can read (never change) the copy the Mac keeps
   // there (open tasks with a deadline). The link stays in the address bar, so a
   // Home Screen icon made from the page keeps it: on iPhone, Home Screen apps don't
   // share storage with Safari. Nothing here is ever saved as a task or synced back.
@@ -2756,7 +2766,10 @@ svg { display: block; flex: none; }
           url, key: v.key,
           copy: cleanCopy(v.copy),
           error: ['key', 'none', 'offline', 'error'].includes(v.error) ? v.error : null,
-          checkedAt: Number.isFinite(v.checkedAt) ? v.checkedAt : 0
+          checkedAt: Number.isFinite(v.checkedAt) ? v.checkedAt : 0,
+          pushKey: pushKeyOk(v.pushKey) ? v.pushKey : null,
+          pushEndpoint: typeof v.pushEndpoint === 'string' && v.pushEndpoint.length <= 1000 ? v.pushEndpoint : null,
+          pushAt: Number.isFinite(v.pushAt) ? v.pushAt : 0
         };
       }
     } catch (e) { /* ignore */ }
@@ -2851,6 +2864,7 @@ svg { display: block; flex: none; }
     view = v;
     keepViewHash();
     showView();
+    renderPush();
   }
 
   function refreshView(manual) {
@@ -2869,7 +2883,7 @@ svg { display: block; flex: none; }
       const cur = readView() || view;
       if (cur.url !== url || cur.key !== key) { view = cur; return; } // a newer link took over meanwhile
       const next = { ...cur, checkedAt: Date.now() };
-      if (res && res.ok && cleanCopy(body)) { next.copy = cleanCopy(body); next.error = null; outcome = 'ok'; }
+      if (res && res.ok && cleanCopy(body)) { next.copy = cleanCopy(body); next.error = null; next.pushKey = pushKeyOk(body.push) ? body.push : null; outcome = 'ok'; }
       // A rejected key or a deleted copy also clears what this phone kept.
       else if (res && (res.status === 401 || res.status === 403)) { next.copy = null; next.error = 'key'; outcome = 'key'; }
       else if (res && res.status === 404 && body && body.error === 'no tasks') { next.copy = null; next.error = 'none'; outcome = 'none'; }
@@ -2885,6 +2899,8 @@ svg { display: block; flex: none; }
       // Rebuild the rows only when something changed, so a screen reader keeps its place.
       if (JSON.stringify([view.copy, view.error]) !== before) showView();
       else renderViewBar();
+      if (outcome === 'key') dropPush(); // a cut-off phone stops its notifications too
+      else setupPush();
       if (manual) announce(outcome === 'ok' ? 'List refreshed' : outcome === 'offline' || outcome === 'error' ? "Couldn't refresh the list" : $('#view-status').textContent);
     });
     renderViewBar();
@@ -2898,10 +2914,165 @@ svg { display: block; flex: none; }
   setInterval(() => { if (viewDue(VIEW_EVERY)) refreshView(); }, 60000);
   $('#view-refresh').addEventListener('click', () => { if (!viewBusy) refreshView(true); });
   // A phone link opened in the wrong browser: back to a normal, empty list (open the link again to undo).
-  $('#view-remove').addEventListener('click', () => {
+  $('#view-remove').addEventListener('click', async () => {
+    // Notifications turned on here stop too.
+    try {
+      const sub = push.reg && await push.reg.pushManager.getSubscription();
+      if (sub && view) {
+        fetch(`${view.url}/push`, {
+          method: 'DELETE',
+          keepalive: true,
+          headers: { authorization: `Bearer ${view.key}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ endpoint: sub.endpoint })
+        }).catch(() => {});
+        await sub.unsubscribe();
+      }
+    } catch (e) { /* the Worker forgets it the next time it sends */ }
     try { localStorage.removeItem(VIEW_STORE); } catch (e) { /* ignore */ }
     history.replaceState(null, '', location.pathname + location.search);
     location.reload();
+  });
+
+  /* ---------- Phone view: notifications ---------- */
+  // With push set up on the Worker (GET /tasks then carries its public key), the
+  // phone can get the morning summary as a notification, straight from the Worker
+  // through Apple's push service. On iPhone that only works in the Home Screen app,
+  // and iOS asks for permission only from a tap. sw.js shows what arrives.
+  const push = { reg: null, sub: null, busy: '', setup: null };
+  function pushKeyOk(k) { return typeof k === 'string' && /^[A-Za-z0-9_-]{87}$/.test(k); }
+  const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const iosTab = () => navigator.standalone === false; // iPhone Safari rather than the Home Screen app
+  const b64uBytes = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)), c => c.charCodeAt(0));
+  const sameBytes = (a, b) => !!a && !!b && a.byteLength === b.byteLength && new Uint8Array(a).every((x, i) => x === b[i]);
+  function patchView(fields) {
+    if (!view) return;
+    view = { ...view, ...fields };
+    writeView(view);
+  }
+
+  function pushState() {
+    if (!view || !view.pushKey || view.error === 'key') return 'hidden';
+    if (iosTab()) return 'home';
+    if (!pushSupported() || !push.reg) return 'hidden';
+    if (push.busy) return push.busy;
+    if (Notification.permission === 'denied') return 'blocked';
+    return push.sub && Notification.permission === 'granted' ? 'on' : 'off';
+  }
+  function renderPush() {
+    const st = pushState();
+    const label = $('#push-label');
+    const on = $('#push-on');
+    const off = $('#push-off');
+    $('#push-row').hidden = st === 'hidden';
+    on.hidden = !['off', 'turning-on'].includes(st);
+    off.hidden = st !== 'on';
+    label.textContent = st === 'home' ? 'Open this from your Home Screen to get notifications here.'
+      : st === 'blocked' ? 'Notifications are blocked for To-do. Allow them in Settings, then Notifications.'
+      : st === 'on' ? 'Notifications on: the morning summary arrives here.'
+      : st === 'turning-off' ? 'Turning notifications off…'
+      : 'Get the morning summary here as a notification.';
+    if (st === 'turning-on') { on.setAttribute('aria-disabled', 'true'); on.textContent = 'Turning on…'; }
+    else { on.removeAttribute('aria-disabled'); on.textContent = 'Turn on'; }
+  }
+
+  // Registers sw.js and finds this phone's subscription. A subscription the Worker
+  // hasn't seen (new endpoint), or hasn't heard about for a week, is sent again
+  // quietly, so its list stays right without another welcome notification.
+  function setupPush() {
+    if (push.setup) return push.setup;
+    push.setup = (async () => {
+      if (!view || !view.pushKey || !pushSupported() || iosTab()) return;
+      try {
+        if (!push.reg) push.reg = await navigator.serviceWorker.register('sw.js');
+        push.sub = await push.reg.pushManager.getSubscription();
+      } catch (e) { /* stays hidden */ }
+      // Made under an older Worker key: it can't get pushes any more, so offer Turn on.
+      const asKey = push.sub && push.sub.options && push.sub.options.applicationServerKey;
+      if (asKey && !sameBytes(asKey, b64uBytes(view.pushKey))) push.sub = null;
+      const s = push.sub;
+      if (s && Notification.permission === 'granted' && (s.endpoint !== view.pushEndpoint || Date.now() - view.pushAt > 7 * DAY)) {
+        await sendSub(s, false).catch(() => {});
+      }
+    })().catch(() => {}).finally(() => { push.setup = null; renderPush(); });
+    return push.setup;
+  }
+
+  // Ends this phone's subscription locally (the Worker drops its copy by itself).
+  function dropPush() {
+    push.sub = null;
+    if (view && (view.pushEndpoint || view.pushAt)) patchView({ pushEndpoint: null, pushAt: 0 });
+    if (push.reg) push.reg.pushManager.getSubscription().then(s => s && s.unsubscribe()).catch(() => {});
+    renderPush();
+  }
+
+  async function sendSub(sub, welcome) {
+    const res = await fetch(`${view.url}/push${welcome ? '' : '?welcome=0'}`, {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${view.key}`, 'content-type': 'application/json' },
+      body: JSON.stringify(sub.toJSON())
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || `answered ${res.status}`);
+    patchView({ pushEndpoint: sub.endpoint, pushAt: Date.now() });
+    return body;
+  }
+
+  $('#push-on').addEventListener('click', async () => {
+    if (push.busy || !push.reg || !view || !view.pushKey) return;
+    push.busy = 'turning-on';
+    renderPush();
+    let sub = null;
+    let fresh = false;
+    try {
+      // First thing in the tap: iOS asks for permission only in response to one.
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') {
+        toast(perm === 'denied' ? 'Notifications stay off. To change that, allow them in Settings, then Notifications.' : 'Notifications stay off.');
+        return;
+      }
+      const key = b64uBytes(view.pushKey);
+      sub = await push.reg.pushManager.getSubscription();
+      // Made for another key (the Worker's key changed): start over.
+      if (sub && !sameBytes(sub.options && sub.options.applicationServerKey, key)) { await sub.unsubscribe(); sub = null; }
+      if (!sub) { sub = await push.reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }); fresh = true; }
+      const r = await sendSub(sub, true);
+      push.sub = sub;
+      toast(r.welcome ? 'Notifications on. A first one is on its way.' : 'Notifications on.');
+    } catch (e) {
+      // Don't leave a subscription the Worker doesn't know about.
+      if (sub && fresh) sub.unsubscribe().catch(() => {});
+      push.sub = null;
+      toast("Couldn't turn on notifications. Try again in a moment.");
+    } finally {
+      push.busy = '';
+      renderPush();
+    }
+  });
+
+  $('#push-off').addEventListener('click', async () => {
+    if (push.busy || !view) return;
+    push.busy = 'turning-off';
+    renderPush();
+    try {
+      const sub = push.sub || (push.reg ? await push.reg.pushManager.getSubscription() : null);
+      if (sub) {
+        // If the Worker can't be told now, it finds out the next time it sends.
+        await fetch(`${view.url}/push`, {
+          method: 'DELETE',
+          headers: { authorization: `Bearer ${view.key}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ endpoint: sub.endpoint })
+        }).catch(() => {});
+        await sub.unsubscribe();
+      }
+      push.sub = null;
+      patchView({ pushEndpoint: null, pushAt: 0 });
+      toast('Notifications off on this phone.');
+    } catch (e) {
+      toast("Couldn't turn notifications off. Try again in a moment.");
+    } finally {
+      push.busy = '';
+      renderPush();
+    }
   });
 
   // Decides at load whether this browser is a phone view. True if it is.
@@ -2931,6 +3102,7 @@ svg { display: block; flex: none; }
     $('#view-remove').hidden = standalone(); // there, deleting the icon is the way out
     keepViewHash();
     showView(false);
+    setupPush();
     refreshView();
     return true;
   }

@@ -16,6 +16,8 @@ id = "61229264b0dd4ef886b114634509009d"
 [vars]
 SEND_HOUR = "8"
 ALLOWED_ORIGINS = "https://dave-grech.github.io,http://localhost:4380"
+# Who sends the phone notifications, as Apple asks (an https: or mailto: address).
+VAPID_SUBJECT = "https://dave-grech.github.io/todo/"
 
 [observability]
 enabled = true

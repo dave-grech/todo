@@ -17,14 +17,21 @@
 // which the page adds as tasks.
 //
 // GET /tasks hands the copy back to the phone's read-only view. It takes its own
-// key, VIEW_KEY, which opens nothing else; SYNC_KEY can't read the copy back.
+// key, VIEW_KEY; SYNC_KEY can't read the copy back. With the same key the phone
+// view can turn on notifications (PUT /push, DELETE /push): the morning summary then
+// also goes straight to its Home Screen app as a Web Push (see webpush.js), next to
+// ntfy. Each channel is marked sent on its own, so a retry never repeats one that
+// got through. Without NTFY_TOPIC, ntfy is off.
 //
-// Secrets (wrangler secret put): SYNC_KEY, NTFY_TOPIC, optional NTFY_TOKEN,
-// optional CALENDAR_ICS (the calendar's secret iCal address), optional VIEW_KEY.
+// Secrets (wrangler secret put): SYNC_KEY, optional NTFY_TOPIC, optional NTFY_TOKEN,
+// optional CALENDAR_ICS (the calendar's secret iCal address), optional VIEW_KEY,
+// optional VAPID_JWK (the Web Push key pair).
 // Vars (wrangler.toml): SEND_HOUR, ALLOWED_ORIGINS, optional APP_URL (tap target),
-// NTFY_SERVER, DEBUG_TEXT ("1" lets POST /test return the summary text; local dev only).
+// NTFY_SERVER, VAPID_SUBJECT, DEBUG_TEXT ("1" lets POST /test return the summary text;
+// local dev only).
 
 import { workEvents, CAL_DAYS } from './calendar.js';
+import { cleanSubscription, validKeys, keyTag, addSub, removeSub, vapidFrom, vapidPublic, sendPush, pushAll, pushPayload } from './webpush.js';
 
 const MAX_BODY = 200_000;
 // ntfy accepts 4096 bytes, but on iPhones it travels inside an Apple push payload
@@ -46,17 +53,55 @@ export default {
 
     const { pathname, searchParams } = new URL(request.url);
     const route = `${request.method} ${pathname.replace(/\/+$/, '') || '/'}`;
-    if (!['PUT /tasks', 'DELETE /tasks', 'POST /test', 'GET /calendar', 'GET /tasks'].includes(route)) {
+    if (!['PUT /tasks', 'DELETE /tasks', 'POST /test', 'GET /calendar', ...VIEW_ROUTES].includes(route)) {
       return json({ error: 'not found' }, 404, headers);
     }
-    const viewing = route === 'GET /tasks';
+    const viewing = VIEW_ROUTES.includes(route);
     if (!(await authorized(request, viewing ? viewKey(env) : env.SYNC_KEY))) return json({ error: 'unauthorized' }, 401, headers);
 
-    if (viewing) {
+    if (route === 'GET /tasks') {
       const fresh = { ...headers, 'cache-control': 'no-store' };
       const data = await stored(env);
       if (!data) return json({ error: 'no tasks' }, 404, fresh);
-      return json({ ok: true, at: data.at, waiting: data.waiting, tasks: data.tasks }, 200, fresh);
+      const key = vapidPublic(env); // lets the phone view offer notifications
+      return json({ ok: true, at: data.at, waiting: data.waiting, tasks: data.tasks, ...(key ? { push: key } : {}) }, 200, fresh);
+    }
+
+    // PUT /push stores the phone's push subscription after a welcome notification
+    // gets through to it (a push service that turns it down means it wouldn't work).
+    // The page re-sends a known subscription now and then with ?welcome=0.
+    if (route === 'PUT /push') {
+      const text = await request.text();
+      if (text.length > 4000) return json({ error: 'too large' }, 413, headers);
+      let sub = null;
+      try { sub = cleanSubscription(JSON.parse(text)); } catch (e) { sub = null; }
+      if (!sub || !(await validKeys(sub))) return json({ error: 'bad subscription' }, 400, headers);
+      const vapid = await vapidFrom(env);
+      if (!vapid) return json({ error: 'push not set up' }, 404, headers);
+      const bind = { v: await keyTag(viewKey(env)), k: vapid.publicKey };
+      // ?welcome=0: the page re-sending a subscription the Worker should already have.
+      if (searchParams.get('welcome') === '0') {
+        await addSub(env, sub, bind);
+        return json({ ok: true, welcome: false }, 200, headers);
+      }
+      let r;
+      try {
+        r = await sendPush(sub, welcomePayload(env), vapid);
+      } catch (e) {
+        r = { ok: false, transient: true }; // unreachable for now; the morning run tries again
+      }
+      if (!r.ok && !r.transient && r.status < 500 && r.status !== 429) return json({ error: r.error }, 502, headers);
+      await addSub(env, sub, bind);
+      return json({ ok: true, welcome: r.ok }, 200, headers);
+    }
+
+    if (route === 'DELETE /push') {
+      const text = await request.text();
+      let endpoint = '';
+      try { endpoint = (JSON.parse(text) || {}).endpoint; } catch (e) { endpoint = ''; }
+      if (typeof endpoint !== 'string' || !endpoint || endpoint.length > 1000) return json({ error: 'bad subscription' }, 400, headers);
+      await removeSub(env, endpoint);
+      return new Response(null, { status: 204, headers });
     }
 
     const browser = request.headers.get('x-todo-browser') || '';
@@ -97,21 +142,21 @@ export default {
       return new Response(null, { status: 204, headers });
     }
 
-    // POST /test sends today's summary now, with a test tube instead of the usual
-    // emoji; ?dry=1 doesn't send. Only the title (the counts) comes back, so the key
-    // alone can't read the task list.
+    // POST /test sends today's summary now through every channel, with a test tube
+    // instead of the usual emoji; ?dry=1 doesn't send. Only the title (the counts)
+    // comes back, so the key alone can't read the task list.
     const data = await stored(env);
     if (!data) return json({ error: 'no tasks yet' }, 404, headers);
-    const note = summary(data, new Date());
+    const note = { ...summary(data, new Date()), tags: ['test_tube'] };
     const send = searchParams.get('dry') !== '1';
+    let channels = {};
     if (send) {
-      try {
-        await notify(env, { ...note, tags: ['test_tube'] });
-      } catch (e) {
-        return json({ ok: false, error: String(e && e.message) }, 502, headers);
-      }
+      channels = await sendAll(env, note, ['ntfy', 'push']);
+      const used = Object.values(channels).filter(c => c !== 'off');
+      if (!used.length) return json({ ok: false, error: 'no channel set up' }, 502, headers);
+      if (used.every(c => c !== 'sent')) return json({ ok: false, error: used.join('; '), channels }, 502, headers);
     }
-    const body = { ok: true, sent: send, title: note.title, syncedAt: new Date(data.at).toISOString() };
+    const body = { ok: true, sent: send, title: note.title, syncedAt: new Date(data.at).toISOString(), ...(send ? { channels } : {}) };
     if (env.DEBUG_TEXT === '1') body.message = note.message;
     return json(body, 200, headers);
   },
@@ -124,24 +169,70 @@ export default {
   }
 };
 
+// Each channel has its own "sent today" mark, so when one fails the next run
+// retries only that one.
+const SENT_KEY = { ntfy: 'sent', push: 'sent:push' };
+
 export async function morning(env, now) {
   const data = await stored(env);
   if (!data) return 'no data';
   const { key, hour } = localParts(now, data.tz);
   const start = sendHour(env);
   if (hour < start || hour >= start + CATCH_UP_HOURS) return 'not time';
-  if ((await env.TODO.get('sent')) === key) return 'already sent';
+  const due = [];
+  for (const c of await channelsOn(env)) if ((await env.TODO.get(SENT_KEY[c])) !== key) due.push(c);
+  if (!due.length) return 'already sent';
+  let note = null;
+  let paused = false;
   if (now - data.at > STALE_DAYS * DAY_MS) {
     // One notice per stale copy, then silence until the list syncs again.
     if ((await env.TODO.get('paused')) === String(data.at)) return 'paused';
-    await notify(env, pausedNote(data));
-    await env.TODO.put('paused', String(data.at), { expirationTtl: (COPY_TTL_DAYS + 1) * DAY_S });
-    await env.TODO.put('sent', key, { expirationTtl: 3 * DAY_S });
-    return 'paused notice';
+    note = pausedNote(data);
+    paused = true;
+  } else {
+    note = summary(data, now);
   }
-  await notify(env, summary(data, now));
-  await env.TODO.put('sent', key, { expirationTtl: 3 * DAY_S });
-  return 'sent';
+  const results = await sendAll(env, note, due);
+  const failed = [];
+  for (const c of due) {
+    if (results[c] === 'sent' || results[c] === 'off') await env.TODO.put(SENT_KEY[c], key, { expirationTtl: 3 * DAY_S });
+    else failed.push(`${c}: ${results[c]}`);
+  }
+  if (paused && failed.length < due.length) await env.TODO.put('paused', String(data.at), { expirationTtl: (COPY_TTL_DAYS + 1) * DAY_S });
+  if (failed.length) throw new Error(failed.join('; '));
+  return paused ? 'paused notice' : 'sent';
+}
+
+// The channels that can send: ntfy when it has a topic, push when it has a key and a
+// subscribed phone.
+async function channelsOn(env) {
+  const on = [];
+  if (env.NTFY_TOPIC) on.push('ntfy');
+  if (vapidPublic(env) && (await env.TODO.get('push'))) on.push('push');
+  return on;
+}
+
+// { ntfy: 'sent' | 'off' | error, push: ... } for the channels asked for.
+async function sendAll(env, note, which) {
+  const out = {};
+  await Promise.all(which.map(async c => {
+    if (c === 'ntfy') {
+      if (!env.NTFY_TOPIC) { out.ntfy = 'off'; return; }
+      try { await notify(env, note); out.ntfy = 'sent'; } catch (e) { out.ntfy = String(e && e.message); }
+      return;
+    }
+    const r = await pushAll(env, pushPayload(note), { topic: 'summary' }, { v: await keyTag(viewKey(env)) });
+    out.push = !r.configured ? 'off'
+      : r.sent ? 'sent'
+      : r.errors.length ? r.errors.join('; ')
+      : 'off'; // every phone had unsubscribed (now forgotten)
+  }));
+  return out;
+}
+
+function welcomePayload(env) {
+  const h = String(sendHour(env)).padStart(2, '0');
+  return { title: 'Notifications on', body: `Your day's tasks arrive here at ${h}:00 every morning.`, tag: 'welcome' };
 }
 
 export function pausedNote(data) {
@@ -405,8 +496,10 @@ async function authorized(request, secret) {
   return a.byteLength === b.byteLength && crypto.subtle.timingSafeEqual(a, b);
 }
 
-// The phone's key only reads. One that's short, or the same as SYNC_KEY (which
-// would give the phone write access), counts as not set.
+// The phone's key reads the copy and turns notifications on or off for a phone; it
+// can't change the list. One that's short, or the same as SYNC_KEY (which would let
+// the phone change the list), counts as not set.
+const VIEW_ROUTES = ['GET /tasks', 'PUT /push', 'DELETE /push'];
 function viewKey(env) {
   const k = env.VIEW_KEY;
   return typeof k === 'string' && k.length >= 16 && k !== env.SYNC_KEY ? k : '';

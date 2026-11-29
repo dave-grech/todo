@@ -47,7 +47,7 @@ assert.deepEqual(got.tasks, [
 ]);
 assert.ok(!JSON.stringify(got).includes(SYNC) && !JSON.stringify(got).includes(VIEW));
 
-// The sync key can't read the copy back, and the view key opens nothing else.
+// The sync key can't read the copy back, and the view key can't change or send anything.
 assert.equal((await call('GET', '/tasks', SYNC)).status, 401);
 assert.equal((await call('GET', '/tasks', 'nope')).status, 401);
 const before = kv.get('tasks');

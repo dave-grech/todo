@@ -2,13 +2,13 @@
 
 A calm, single-page to-do list for client work. Each task has a client, a deadline, a priority, optional notes and a "waiting on client" state. The list files itself under Overdue, Today, Tomorrow, This week, Next week, Later and No deadline.
 
-Everything lives in one file, `index.html`. No build step, no dependencies, no account.
+Everything lives in one file, `index.html` (plus `sw.js`, a few lines that show notifications on the phone). No build step, no dependencies, no account.
 
 ## Where your tasks are stored
 
 In your browser's local storage for this site only, and nothing about your tasks is in this repository. Use **Back up** in the footer to download a JSON copy, and **Restore** to load one (for example, to move to another browser). After moving, open the connect link in the new browser: it takes over the phone summary, and the old browser's footer says it moved.
 
-The one exception is the optional morning summary below (and the calendar import, which reads your calendar through the same Worker, and the phone view, which reads the Worker's copy back). Once it's connected, a copy of your open tasks that have a deadline (title, client, deadline, priority, and a meeting's start time) is kept on your own Cloudflare Worker, plus a count of tasks waiting on a client. Notes, finished tasks and tasks without a deadline stay in the browser. The morning notification itself passes through the public ntfy.sh server, which keeps it for about 12 hours; anyone who knows the channel name could read it, so treat that name like a password.
+The one exception is the optional morning summary below (and the calendar import, which reads your calendar through the same Worker, and the phone view, which reads the Worker's copy back). Once it's connected, a copy of your open tasks that have a deadline (title, client, deadline, priority, and a meeting's start time) is kept on your own Cloudflare Worker, plus a count of tasks waiting on a client. Notes, finished tasks and tasks without a deadline stay in the browser. The morning notification through ntfy passes through the public ntfy.sh server, which keeps it for about 12 hours; anyone who knows the channel name could read it, so treat that name like a password. The one sent straight to the phone's Home Screen app (see below) is encrypted for that phone; Apple's push service only carries it.
 
 ## Morning summary on your phone
 
@@ -34,6 +34,7 @@ npx wrangler deploy                          # prints the Worker address
 npx wrangler secret put SYNC_KEY             # from .secrets.local
 npx wrangler secret put NTFY_TOPIC           # from .secrets.local
 npx wrangler secret put VIEW_KEY             # optional, for the phone view below
+npx wrangler secret put VAPID_JWK            # optional, for notifications on the phone view
 npm run link -- https://todo-morning.<your-subdomain>.workers.dev
 ```
 
@@ -73,19 +74,29 @@ Your phone can show the list too, read only. It's the same copy the morning summ
 
 - It's as fresh as your Mac's last sync, which happens a couple of seconds after each change while the list is open there. The bar at the top says when that was ("Read only · synced 07:15"). The phone checks when you open it, when you come back to it, every five minutes while it's open, and when you tap **Refresh**. Offline, it keeps showing the last copy it got.
 - It needs the phone summary to be on, since it reads that copy. After **Turn off** on the Mac the phone says "Nothing synced from your Mac" and drops what it had.
-- A browser that has a list of its own (your Mac) ignores phone links, and the phone view ignores connect links, so the two can't get mixed up. If a phone link was opened in the wrong browser, **Remove from this browser** at the bottom of the page turns it back into a normal, empty list.
+- A browser that has a list of its own (your Mac) ignores phone links, and the phone view ignores connect links, so the two can't get mixed up. If a phone link was opened in the wrong browser, **Remove from this browser** at the bottom of the page turns it back into a normal, empty list (and stops any notifications turned on there).
+
+### Notifications on the phone
+
+Opened from its Home Screen icon, the phone view can get the morning summary itself, as a notification from To-do: tap **Turn on** at the bottom of the list and allow notifications. A first one, "Notifications on", arrives straight away. From then on the Worker sends the same summary there each morning, as well as through ntfy, and tapping it opens the list. It's encrypted for that phone; Apple's push service only passes it on. Days with nothing due or overdue arrive without a sound. **Turn off** in the same place stops it (so does deleting the icon). On an iPhone this only works in the Home Screen app, not in a Safari tab.
+
+Each channel is sent on its own: if one fails, the Worker retries only that one, every 15 minutes for three hours. To stop the ntfy one once the phone app has proved itself, delete its secret (`npx wrangler secret delete NTFY_TOPIC`); `POST /test` then reaches the phone app alone.
 
 Setup: add `VIEW_KEY` to `worker/.secrets.local` (another long random string, different from `SYNC_KEY`), then in `worker/`:
 
 ```bash
-npx wrangler deploy                          # if the Worker was deployed before the phone view existed
+npx wrangler deploy                          # if the Worker was deployed before notifications existed
 npx wrangler secret put VIEW_KEY
+npm run vapid >> .secrets.local              # once: the key the Worker signs notifications with
+npx wrangler secret put VAPID_JWK            # paste the value after VAPID_JWK=
 npm run phone -- https://todo-morning.<your-subdomain>.workers.dev --send
 ```
 
-The second command sends a notification to your phone through ntfy. Tap it to open the list in Safari, then tap Share and **Add to Home Screen**: the icon opens it like an app, named To-do. Without `--send` the command prints the link instead.
+`VAPID_SUBJECT` in `wrangler.toml` is the address Apple's push service sees as the sender. Without `VAPID_JWK` the phone view simply doesn't offer notifications. A new `VAPID_JWK` means turning notifications on again on the phone.
 
-The link holds `VIEW_KEY`, which can only read the copy, never change it, and stays in the address bar so the Home Screen icon keeps it (an iPhone gives Home Screen apps their own storage, separate from Safari). The notification stays on ntfy.sh for about 12 hours. To cut a phone off, store a new `VIEW_KEY` the same way: the old link stops working, and the phone wipes its copy the next time it opens online. Then send a new link, add it to the Home Screen again and delete the old icon.
+The last command sends a notification to your phone through ntfy. Tap it to open the list in Safari, then tap Share and **Add to Home Screen**: the icon opens it like an app, named To-do. Without `--send` the command prints the link instead.
+
+The link holds `VIEW_KEY`, which can read the copy and turn notifications on or off for a phone, but never change the list, and stays in the address bar so the Home Screen icon keeps it (an iPhone gives Home Screen apps their own storage, separate from Safari). The notification stays on ntfy.sh for about 12 hours. To cut a phone off, store a new `VIEW_KEY` the same way: the old link stops working, the Worker stops sending that phone notifications, and the phone wipes its copy the next time it opens online. Then send a new link, add it to the Home Screen again and delete the old icon.
 
 ## Clocks
 
