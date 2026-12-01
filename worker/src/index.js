@@ -16,6 +16,10 @@
 // GET /calendar returns the work events from a Google Calendar (see calendar.js),
 // which the page adds as tasks.
 //
+// PUT /backup passes the whole list on to a Google Drive backup in the owner's own
+// Google account (see drive.js); nothing of it is kept here. GET /backup only says
+// whether one is set up, so the page never sends the list to a Worker without one.
+//
 // GET /tasks hands the copy back to the phone's read-only view. It takes its own
 // key, VIEW_KEY; SYNC_KEY can't read the copy back. With the same key the phone
 // view can turn on notifications (PUT /push, DELETE /push): the morning summary then
@@ -25,15 +29,18 @@
 //
 // Secrets (wrangler secret put): SYNC_KEY, optional NTFY_TOPIC, optional NTFY_TOKEN,
 // optional CALENDAR_ICS (the calendar's secret iCal address), optional VIEW_KEY,
-// optional VAPID_JWK (the Web Push key pair).
+// optional VAPID_JWK (the Web Push key pair), optional BACKUP_URL and BACKUP_KEY
+// (the Google Drive backup).
 // Vars (wrangler.toml): SEND_HOUR, ALLOWED_ORIGINS, optional APP_URL (tap target),
 // NTFY_SERVER, VAPID_SUBJECT, DEBUG_TEXT ("1" lets POST /test return the summary text;
 // local dev only).
 
 import { workEvents, CAL_DAYS } from './calendar.js';
+import { backupTarget, saveToDrive } from './drive.js';
 import { cleanSubscription, validKeys, keyTag, addSub, removeSub, vapidFrom, vapidPublic, sendPush, pushAll, pushPayload } from './webpush.js';
 
 const MAX_BODY = 200_000;
+const MAX_BACKUP = 5_000_000; // the whole list, notes included; more than a browser's storage holds
 // ntfy accepts 4096 bytes, but on iPhones it travels inside an Apple push payload
 // that is also capped at 4 KB, so leave room for ntfy's own fields.
 const MAX_MESSAGE_BYTES = 3000;
@@ -53,7 +60,7 @@ export default {
 
     const { pathname, searchParams } = new URL(request.url);
     const route = `${request.method} ${pathname.replace(/\/+$/, '') || '/'}`;
-    if (!['PUT /tasks', 'DELETE /tasks', 'POST /test', 'GET /calendar', ...VIEW_ROUTES].includes(route)) {
+    if (!['PUT /tasks', 'DELETE /tasks', 'PUT /backup', 'GET /backup', 'POST /test', 'GET /calendar', ...VIEW_ROUTES].includes(route)) {
       return json({ error: 'not found' }, 404, headers);
     }
     const viewing = VIEW_ROUTES.includes(route);
@@ -129,6 +136,34 @@ export default {
       }
       await env.TODO.put('tasks', JSON.stringify({ ...data, at: Date.now() }), { expirationTtl: COPY_TTL_DAYS * DAY_S });
       return json({ ok: true, hour: sendHour(env) }, 200, headers);
+    }
+
+    if (route === 'GET /backup') {
+      return json({ ok: true, backup: !!backupTarget(env) }, 200, { ...headers, 'cache-control': 'no-store' });
+    }
+
+    // The owner's list only, so an old browser left open can't put its list in Drive.
+    // One file a day: the page sends its own date, which may be a day either side of
+    // the Worker's UTC date (time zones); anything further off is refused rather than filed.
+    if (route === 'PUT /backup') {
+      if (known) {
+        const owner = await env.TODO.get('owner');
+        if (owner && owner !== browser) return json({ error: 'moved' }, 409, headers);
+      }
+      const target = backupTarget(env);
+      if (!target) return json({ error: 'no backup' }, 404, headers);
+      const text = await request.text();
+      if (text.length > MAX_BACKUP) return json({ error: 'too large' }, 413, headers);
+      let body = null;
+      try { body = JSON.parse(text); } catch (e) { body = null; }
+      const data = body && body.data;
+      if (!body || !isKey(body.day) || Math.abs(utcOf(body.day) - utcOf(new Date().toISOString().slice(0, 10))) > DAY_MS ||
+          !data || typeof data !== 'object' || data.app !== 'todo' || !Array.isArray(data.tasks) || data.tasks.length > 20000) {
+        return json({ error: 'bad payload' }, 400, headers);
+      }
+      const r = await saveToDrive(target, env.BACKUP_KEY, body.day, data);
+      if (!r.ok) console.error(`backup failed: ${r.error}`);
+      return r.ok ? json({ ok: true, name: r.name, tasks: r.tasks }, 200, headers) : json({ error: r.error }, 502, headers);
     }
 
     if (route === 'DELETE /tasks') {

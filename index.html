@@ -912,6 +912,7 @@ svg { display: block; flex: none; }
         <span id="saved-label">Saved in this browser</span>
         <button type="button" class="linkish" id="backup-btn">Back up</button>
         <button type="button" class="linkish" id="restore-btn">Restore</button>
+        <button type="button" class="linkish" id="drive-on" hidden>Back up to Google Drive daily</button>
       </p>
       <p id="phone-row" hidden>
         <span id="phone-label">Phone summary on</span>
@@ -950,6 +951,7 @@ svg { display: block; flex: none; }
   const STORE_KEY = 'todo.v1';
   const PREFS_KEY = 'todo.prefs.v1';
   const SYNC_KEY = 'todo.sync.v1';
+  const DRIVE_KEY = 'todo.drive.v1';
   const VIEW_STORE = 'todo.view.v1';
   const DAY = 86400000;
 
@@ -2141,9 +2143,17 @@ svg { display: block; flex: none; }
   });
 
   /* ================= Backup ================= */
+  // The same file goes to Google Drive each day when that's set up (see below).
+  const backupData = () => ({ app: 'todo', version: 1, exportedAt: new Date().toISOString(), tasks: state.tasks });
+
   function updateSavedLabel() {
     const el = $('#saved-label');
     if (!storageOk) { el.textContent = 'Not saved: storage is blocked'; return; }
+    const s = view ? null : readSync();
+    $('#drive-on').hidden = !s || s.backup !== true || s.drive === true || s.error === 'key' || s.error === 'moved';
+    // With the Google Drive backup on, the footer shows that instead of the last download.
+    const drived = view ? '' : driveStatus();
+    if (drived) { el.textContent = `Saved in this browser · ${drived}`; return; }
     if (!prefs.lastBackup) { el.textContent = 'Saved in this browser'; return; }
     const k = keyOfIso(prefs.lastBackup);
     const d = k ? diffDays(k, todayKey()) : null;
@@ -2152,7 +2162,7 @@ svg { display: block; flex: none; }
   }
 
   $('#backup-btn').addEventListener('click', () => {
-    const data = JSON.stringify({ app: 'todo', version: 1, exportedAt: new Date().toISOString(), tasks: state.tasks }, null, 2);
+    const data = JSON.stringify(backupData(), null, 2);
     const url = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
     const a = h('a', { href: url, download: `todo-backup-${todayKey()}.json` });
     document.body.append(a);
@@ -2200,6 +2210,7 @@ svg { display: block; flex: none; }
   let lastTz = currentTz();
   function checkDay() {
     pullCalendar(); // at most once an hour
+    backupToDrive(); // when the day's file is missing or behind
     // A new time zone (travel) moves the phone summary's send hour with it.
     const tz = currentTz();
     if (tz !== lastTz) { lastTz = tz; queueSync(); }
@@ -2237,7 +2248,7 @@ svg { display: block; flex: none; }
       refreshClients();
       renderHeader();
       renderList();
-    } else if (e.key === SYNC_KEY || e.key === CAL_KEY) {
+    } else if (e.key === SYNC_KEY || e.key === CAL_KEY || e.key === DRIVE_KEY) {
       renderPhone();
     } else if (e.key === PREFS_KEY) {
       prefs = loadPrefs();
@@ -2345,8 +2356,8 @@ svg { display: block; flex: none; }
   // Optional. Opening a connect link (#connect=...) stores the address and key of
   // a small Cloudflare Worker (see worker/). From then on, open tasks that have a
   // deadline are copied there whenever they change (and once a day regardless),
-  // and each morning it sends the day's list to the phone. Notes never leave this
-  // browser.
+  // and each morning it sends the day's list to the phone. Notes stay in this
+  // browser, unless the daily Google Drive backup below is turned on.
   const sync = { timer: null, retry: 0, busy: null, again: false, stopping: false };
   const phoneRow = $('#phone-row');
   const phoneLabel = $('#phone-label');
@@ -2464,6 +2475,7 @@ svg { display: block; flex: none; }
 
   function renderPhone() {
     const s = readSync();
+    updateSavedLabel(); // the Drive backup shows there, and needs the connection
     phoneRow.hidden = !s;
     if (!s) return;
     const at = Number.isInteger(s.hour) ? `Phone summary every morning at ${hourLabel(s.hour)}` : 'Phone summary on';
@@ -2509,7 +2521,7 @@ svg { display: block; flex: none; }
       toast('Phone summary off. Its copy of your tasks was deleted.', {
         label: 'Undo',
         fn: () => {
-          writeSync({ url: s.url, key: s.key, cid: s.cid, hour: s.hour });
+          writeSync({ url: s.url, key: s.key, cid: s.cid, hour: s.hour, backup: s.backup, drive: s.drive });
           renderPhone();
           pushSync(true);
           return phoneOff;
@@ -2596,7 +2608,8 @@ svg { display: block; flex: none; }
       fn: () => {
         // The old Worker shouldn't keep sending a copy nobody updates.
         if (cur && cur.url !== cfg.url) deleteCopy(cur).catch(() => {});
-        writeSync({ ...cfg, cid: (cur && cur.cid) || uid() });
+        const keep = cur && cur.url === cfg.url ? { backup: cur.backup, drive: cur.drive } : {};
+        writeSync({ ...cfg, cid: (cur && cur.cid) || uid(), ...keep });
         renderPhone();
         pushSync(true).then(s => {
           if (!s) return;
@@ -2605,7 +2618,7 @@ svg { display: block; flex: none; }
           else if (s.error) toast(`Couldn't reach ${host}. Check the Worker address in the connect link.`);
           else if (Number.isInteger(s.hour)) toast(`Phone summary on. Your day's tasks arrive at ${hourLabel(s.hour)}.`);
           else toast('Phone summary on.');
-          if (!s.error) setTimeout(() => pullCalendar(true), 4000); // after the toast has been read
+          if (!s.error) setTimeout(() => { pullCalendar(true); backupToDrive(true); }, 4000); // after the toast has been read
         });
         return null;
       }
@@ -2618,7 +2631,7 @@ svg { display: block; flex: none; }
     if (/^#view=/.test(location.hash) && !(view && location.hash === `#view=${linkPayload(view)}`)) { location.reload(); return; }
     readConnectLink();
   });
-  window.addEventListener('online', () => pushSync());
+  window.addEventListener('online', () => { pushSync(); backupToDrive(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && readSync()) pushSync(); });
   // Closing the tab right after an edit: send what's pending without waiting.
   window.addEventListener('pagehide', () => {
@@ -2764,6 +2777,135 @@ svg { display: block; flex: none; }
   }
 
   document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(showCalendarAdds, 300); });
+
+  /* ================= Daily backup to Google Drive ================= */
+  // When the Worker has a Google Drive backup set up (see the README), the footer
+  // offers "Back up to Google Drive daily". Once that's pressed in this browser, the
+  // whole list, notes and finished tasks too, goes to a folder in your Google Drive
+  // as that day's file: the same JSON the Back up button downloads, so Restore reads
+  // it. The first check each day writes the day's file, and changes rewrite it, at
+  // most every couple of minutes. The Worker passes it on without keeping a copy.
+  // Until the Worker says it has a backup (GET /backup, asked when the page opens and
+  // every few hours), nothing but that question is sent.
+  // In todo.sync.v1: backup (the Worker has one), drive (turned on here), probed.
+  // In todo.drive.v1: { state: 'ok' | 'error', at (last backup), day and fp (the
+  // day's file and what it holds), tried (last attempt) }.
+  const DRIVE_GAP = 2 * 60 * 1000;
+  const DRIVE_PROBE_EVERY = 6 * 60 * 60 * 1000;
+  const drive = { busy: false, retryAt: 0, retry: 0, fails: 0 };
+
+  function readDrive() {
+    try {
+      const d = JSON.parse(localStorage.getItem(DRIVE_KEY) || 'null');
+      if (d && typeof d === 'object') {
+        return {
+          state: ['ok', 'error'].includes(d.state) ? d.state : null,
+          at: Number(d.at) || 0,
+          day: isKey(d.day) ? d.day : null,
+          fp: typeof d.fp === 'string' ? d.fp : null,
+          tried: Number(d.tried) || 0
+        };
+      }
+    } catch (e) { /* ignore */ }
+    return { state: null, at: 0, day: null, fp: null, tried: 0 };
+  }
+  function writeDrive(d) {
+    try { localStorage.setItem(DRIVE_KEY, JSON.stringify(d)); } catch (e) { /* ignore */ }
+  }
+
+  // For the footer: '' when there's nothing to say about Drive.
+  function driveStatus() {
+    const s = readSync();
+    if (!s || s.backup !== true || s.drive !== true) return '';
+    const d = readDrive();
+    if (d.state === 'error') return 'Google Drive backup not working';
+    if (d.state !== 'ok' || !d.at) return '';
+    const n = diffDays(keyOf(new Date(d.at)), todayKey());
+    return `Backed up to Google Drive ${n <= 0 ? `at ${fmtHour.format(new Date(d.at))}` : n === 1 ? 'yesterday' : `${n} days ago`}`;
+  }
+
+  // One tab at a time; the others then find the day's file up to date.
+  const driveLock = fn => (navigator.locks && navigator.locks.request ? navigator.locks.request('todo-drive', fn) : fn());
+  const driveUsable = s => s && s.error !== 'key' && s.error !== 'moved';
+
+  function backupToDrive(force) {
+    if (view || drive.busy || !navigator.onLine || (force !== true && Date.now() < drive.retryAt) || !driveUsable(readSync())) return Promise.resolve();
+    drive.busy = true;
+    return driveLock(async () => {
+      const s = readSync();
+      if (!s) return; // turned off meanwhile
+      if (s.backup !== true || s.drive !== true) await askWorker(force); // while it's only offered, keep the offer current
+      await sendBackup(force);
+    }).catch(() => {}).finally(() => { drive.busy = false; });
+  }
+
+  // Does the Worker have a Drive backup? Asked when the page opens, then every few hours.
+  async function askWorker(force) {
+    const s = readSync();
+    if (!driveUsable(s) || (force !== true && Date.now() - (Number(s.probed) || 0) < DRIVE_PROBE_EVERY)) return;
+    let backup = false;
+    try {
+      const res = await fetch(`${s.url}/backup`, { headers: syncHeaders(s) });
+      if (res.status === 401 || res.status === 403) { patchSync(s.key, { error: 'key' }); renderPhone(); return; } // as the phone summary would
+      if (!res.ok && res.status !== 404) throw new Error(String(res.status)); // 404: a Worker from before backups
+      const body = res.ok ? await res.json().catch(() => null) : null;
+      backup = !!(body && body.backup === true);
+    } catch (e) {
+      drive.retryAt = Date.now() + [5, 15, 60][Math.min(drive.retry++, 2)] * 60 * 1000; // unreachable: ask again later
+      return;
+    }
+    // Newly available (again): whatever went to Drive before may not be where it goes now.
+    if (backup && s.backup !== true) writeDrive({ ...readDrive(), fp: null });
+    patchSync(s.key, { backup, probed: Date.now() });
+    renderPhone();
+  }
+
+  async function sendBackup(force) {
+    const s = readSync();
+    // Never without the Worker's backup and this browser's say-so; an empty list never.
+    if (!driveUsable(s) || s.backup !== true || s.drive !== true || !state.tasks.length) return;
+    const was = readDrive();
+    const today = todayKey();
+    const fp = fingerprint(JSON.stringify(state.tasks));
+    if (was.state === 'ok' && was.day === today && was.fp === fp) return; // the day's file has this already
+    if (force !== true && was.day === today && Date.now() - was.tried < DRIVE_GAP) return; // so a burst of edits is one upload
+    writeDrive({ ...was, tried: Date.now() });
+    let res = null;
+    let body = null;
+    try {
+      res = await fetch(`${s.url}/backup`, syncInit(s, { body: JSON.stringify({ day: today, data: backupData() }) }));
+      body = await res.json().catch(() => null);
+    } catch (e) { res = null; }
+    if (res && res.ok && body && body.ok) {
+      drive.retry = 0;
+      drive.fails = 0;
+      drive.retryAt = 0;
+      writeDrive({ state: 'ok', at: Date.now(), day: today, fp, tried: Date.now() });
+    } else if (res && res.status === 404) {
+      // The backup was taken off the Worker: stop, and ask again in a few hours.
+      patchSync(s.key, { backup: false, probed: Date.now() });
+    } else if (res && (res.status === 401 || res.status === 403 || res.status === 409)) {
+      // A replaced key, or another browser took over: the phone summary's line says which.
+      patchSync(s.key, { error: res.status === 409 ? 'moved' : 'key' });
+    } else {
+      // Unreachable, or Drive turned it down: try again in a few minutes, then less often.
+      drive.retryAt = Date.now() + [5, 15, 60][Math.min(drive.retry++, 2)] * 60 * 1000;
+      if (navigator.onLine && ++drive.fails >= 2) writeDrive({ ...readDrive(), state: 'error' });
+    }
+    renderPhone();
+  }
+
+  $('#drive-on').addEventListener('click', () => {
+    const s = readSync();
+    if (!s || s.backup !== true) { renderPhone(); return; }
+    patchSync(s.key, { drive: true });
+    writeDrive({ ...readDrive(), state: null, fp: null }); // a first backup through this Worker, even if the list went elsewhere today
+    renderPhone();
+    $('#restore-btn').focus({ preventScroll: true }); // the button itself is gone now
+    toast('Google Drive backup on. Your whole list, notes included, is saved to your Drive each day.');
+    drive.retryAt = 0;
+    backupToDrive(true);
+  });
 
   /* ================= Phone view ================= */
   // A read-only copy of the list for the phone. A phone link (#view=...) carries
@@ -3165,7 +3307,7 @@ svg { display: block; flex: none; }
     renderList({ animate: false });
     updateSavedLabel();
     renderPhone();
-    if (!readConnectLink()) pushSync().then(() => pullCalendar(true)); // opening the page checks now
+    if (!readConnectLink()) pushSync().then(() => { pullCalendar(true); backupToDrive(true); }); // opening the page checks now
   }
   if (navigator.storage && navigator.storage.persist) {
     navigator.storage.persisted().then(p => { if (!p) navigator.storage.persist(); }).catch(() => {});

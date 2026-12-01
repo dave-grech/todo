@@ -8,9 +8,9 @@ Everything lives in one file, `index.html` (plus `sw.js`, a few lines that show 
 
 ## Where your tasks are stored
 
-In your browser's local storage for this site only, and nothing about your tasks is in this repository. Use **Back up** in the footer to download a JSON copy, and **Restore** to load one (for example, to move to another browser). After moving, open the connect link in the new browser: it takes over the phone summary, and the old browser's footer says it moved.
+In your browser's local storage for this site only, and nothing about your tasks is in this repository. Use **Back up** in the footer to download a JSON copy, and **Restore** to load one (for example, to move to another browser). With the daily Google Drive backup (below), a copy also goes to your own Google Drive every day by itself. After moving, open the connect link in the new browser: it takes over the phone summary, and the old browser's footer says it moved.
 
-The one exception is the optional morning summary below (and the calendar import, which reads your calendar through the same Worker, and the phone view, which reads the Worker's copy back). Once it's connected, a copy of your open tasks that have a deadline (title, client, deadline, priority, whether it's ongoing, and a meeting's start time) is kept on your own Cloudflare Worker, plus a count of tasks waiting on a client and of ongoing tasks with no deadline. Notes, finished tasks and tasks without a deadline stay in the browser. The morning notification through ntfy passes through the public ntfy.sh server, which keeps it for about 12 hours; anyone who knows the channel name could read it, so treat that name like a password. The one sent straight to the phone's Home Screen app (see below) is encrypted for that phone; Apple's push service only carries it.
+The one exception is the optional morning summary below (and the calendar import, which reads your calendar through the same Worker, and the phone view, which reads the Worker's copy back). Once it's connected, a copy of your open tasks that have a deadline (title, client, deadline, priority, whether it's ongoing, and a meeting's start time) is kept on your own Cloudflare Worker, plus a count of tasks waiting on a client and of ongoing tasks with no deadline. Notes, finished tasks and tasks without a deadline stay in the browser, unless you turn on the Google Drive backup (below): that passes the whole list through the Worker on its way to your Drive, without keeping it. The morning notification through ntfy passes through the public ntfy.sh server, which keeps it for about 12 hours; anyone who knows the channel name could read it, so treat that name like a password. The one sent straight to the phone's Home Screen app (see below) is encrypted for that phone; Apple's push service only carries it.
 
 ## Morning summary on your phone
 
@@ -50,7 +50,7 @@ curl -X POST https://<worker address>/test -H "authorization: Bearer <SYNC_KEY>"
 
 Add `?dry=1` to check without sending (it answers with the title only). To delete the Worker's copy by hand: `npx wrangler kv key delete tasks --binding TODO --remote`.
 
-`npm test` in `worker/` checks the summary text and timing and the calendar reading; `npm run dev` runs the Worker locally on port 8787 (secrets for that come from `worker/.dev.vars`, where `DEBUG_TEXT=1` makes `/test` return the full text).
+`npm test` in `worker/` checks the summary text and timing, the calendar reading, the phone view, notifications and the Drive backup; `npm run dev` runs the Worker locally on port 8787 (secrets for that come from `worker/.dev.vars`, where `DEBUG_TEXT=1` makes `/test` return the full text).
 
 ## Work events from Google Calendar
 
@@ -69,6 +69,32 @@ npx wrangler secret put CALENDAR_ICS
 ```
 
 and paste the address. The Worker reads the calendar from there each time the list asks; nothing from it is stored on the Worker. The address gives read access to the whole calendar, so keep it out of chats and notes; **Reset** next to it in Google Calendar makes an old one useless (then store the new one the same way).
+
+## Daily backup to Google Drive
+
+Once a day the whole list, notes and finished tasks included, is saved to a folder called **To-do backups** in your own Google Drive, as `todo-backup-2026-12-01.json`: the same file **Back up** downloads, so **Restore** loads it. Changes later that day rewrite that day's file while the list is open, at most every couple of minutes. A change made in the last couple of minutes before you close the list goes into its next backup instead, which may be the next day's file. The newest 30 files are kept, and older ones go to the Drive bin. The footer then says "Backed up to Google Drive at 14:10" instead of when you last downloaded a backup, or "Google Drive backup not working" if it fails twice in a row.
+
+- It happens while the list is open: when the page opens, at the first check of a new day, and after changes. A day the list isn't opened has no file, and nothing changed that day anyway.
+- An empty list is never backed up, so a browser that lost its tasks can't overwrite the day's file with nothing.
+- It uses the same connection as the phone summary, so it needs the connect link, and **Turn off** stops it too. Only the browser that owns the phone summary backs up; the phone view never does.
+- Nothing of the list is sent until two things are true: the Worker says it has a backup set up (the page asks when it opens and every few hours, sending nothing else), and you've pressed **Back up to Google Drive daily** in the footer of that browser. Connecting to a different Worker asks again.
+- How it gets there: the page sends the list to your Worker, which passes it straight on to a small Google Apps Script that runs in your Google account and writes the file. The Worker keeps nothing of it. The script only accepts the list with a key that it and the Worker share.
+- To get your tasks back: download the day you want from the To-do backups folder in Google Drive and use **Restore** in the footer (Undo puts the list back as it was).
+
+Setup, once. Use your personal Google account (not a work one):
+
+1. In `worker/`, run `npx wrangler deploy` if the Worker was deployed before the Drive backup existed, then `npm run drive -- --put`. It makes `BACKUP_KEY` in `.secrets.local` (if there isn't one), stores it on the Worker, and copies the script (`drive/Code.gs` with the key filled in) to the clipboard.
+2. Go to [script.google.com](https://script.google.com), make a **New project**, replace what's in the editor with the clipboard, and save it (name it "To-do backup").
+3. **Deploy → New deployment**, type **Web app**, "Execute as" **Me**, "Who has access" **Anyone**, then **Deploy**. Google asks you to authorise it: choose your account, then **Advanced → Go to To-do backup (unsafe)** (it's "unverified" only because it's your own script), and **Allow**. It asks for access to your Drive so it can make the folder and write the files; it touches nothing else.
+4. Copy the **Web app URL** (ending in `/exec`) and store it on the Worker:
+
+```bash
+npx wrangler secret put BACKUP_URL
+```
+
+5. Reload the list. **Back up to Google Drive daily** appears in the footer; press it, and the first backup goes straight away.
+
+Opening the web app's address in a browser shows "To-do backup is running". If you change the script later, deploy it with **Manage deployments → Edit → New version** so the address stays the same. To stop the backups, delete the secret with `npx wrangler secret delete BACKUP_URL`: the page notices at the next backup and stops sending, and the files already in Drive stay. (Archiving the deployment alone would leave the footer saying "Google Drive backup not working".)
 
 ## Your list on your phone
 

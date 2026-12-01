@@ -5,10 +5,11 @@
   "scripts": {
     "dev": "wrangler dev --test-scheduled",
     "deploy": "wrangler deploy",
-    "test": "node test/summary.test.mjs && node test/calendar.test.mjs && node test/view.test.mjs && node test/push.test.mjs",
+    "test": "node test/summary.test.mjs && node test/calendar.test.mjs && node test/view.test.mjs && node test/push.test.mjs && node test/backup.test.mjs",
     "link": "node scripts/connect-link.mjs",
     "phone": "node scripts/phone-link.mjs",
-    "vapid": "node scripts/vapid-key.mjs"
+    "vapid": "node scripts/vapid-key.mjs",
+    "drive": "node scripts/drive-script.mjs"
   },
   "devDependencies": {
     "wrangler": "4.168.0"

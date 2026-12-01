@@ -4,3 +4,4 @@ worker/node_modules/
 worker/.wrangler/
 worker/.dev.vars
 worker/.secrets.local
+worker/drive/*.local.gs
