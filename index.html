@@ -325,6 +325,35 @@ svg { display: block; flex: none; }
 }
 .client-field input::placeholder { color: var(--ink-2); opacity: 1; }
 .client-field input::-webkit-calendar-picker-indicator { display: none !important; }
+/* A meeting's start time, beside its deadline. */
+.time-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  height: 2rem;
+  padding: 0 0.625rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--ink-2);
+  cursor: text;
+  transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+}
+.time-field svg { width: 14px; height: 14px; flex: none; }
+.time-field:hover { border-color: var(--line-strong); }
+.time-field:focus-within { border-color: var(--focus); box-shadow: 0 0 0 3px var(--accent-soft); }
+.time-field input {
+  height: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.time-field input:focus-visible { outline: none; }
+.time-field input::-webkit-calendar-picker-indicator { display: none; }
 
 .chips { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) 0.125rem; max-width: 100%; }
 .chip {
@@ -1066,6 +1095,7 @@ svg { display: block; flex: none; }
   const ui = {
     openId: null,
     openSnapshot: null,
+    openRefresh: null, // { id, run }: shows outside changes in the open card
     filter: null,
     pendingRender: false,
     completing: new Map(),
@@ -1106,17 +1136,48 @@ svg { display: block; flex: none; }
     return out;
   }
 
-  // A meeting from the calendar: { time: 'HH:MM' } or { time: null } for all day.
+  // A meeting from the calendar: { time: 'HH:MM' } or { time: null } for all day,
+  // plus cal (the calendar event's id) and was ({ d, t }: the day and start time the
+  // calendar last gave this task, t '' for all day), so a later move of the event can
+  // be told apart from your own change (see the calendar import).
   // Tasks imported before this field existed are recognised by their first note line.
   const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
   function meetingOf(t, notes) {
-    if (t.meeting && typeof t.meeting === 'object') return { time: HM.test(t.meeting.time) ? t.meeting.time : null };
-    const m = /^From your calendar, (?:(all day)|(\d{1,2})[:.](\d{2})(?:\s*([ap])\.?\s*m\.?)?)\s*$/i.exec(notes.split('\n')[0] || '');
+    if (t.meeting && typeof t.meeting === 'object') {
+      const m = { time: HM.test(t.meeting.time) ? t.meeting.time : null };
+      if (typeof t.meeting.cal === 'string' && t.meeting.cal && t.meeting.cal.length <= 400) m.cal = t.meeting.cal;
+      const w = t.meeting.was;
+      if (w && typeof w === 'object' && (w.t === '' || HM.test(w.t))) m.was = isKey(w.d) ? { d: w.d, t: w.t } : { t: w.t };
+      if (!m.cal && !m.was) {
+        // From an older version of this page: its time is still the calendar's, and
+        // the notes line was the only place to correct it. A corrected line wins, and
+        // the calendar's time is kept to compare with.
+        const c = calLine(notes.split('\n')[0]);
+        if (c && !c.bad && c.time !== m.time) return { time: c.time, was: { t: m.time || '' } };
+      }
+      return m;
+    }
+    const c = calLine(notes.split('\n')[0]);
+    return c ? { time: c.time } : null;
+  }
+  // The first note line an import writes: "From your calendar, 10:00" (or "all day").
+  // Gives { time } for such a line, with bad: true when its time can't be read.
+  function calLine(line) {
+    const m = /^From your calendar, (?:(all day)|(\d{1,2})[:.](\d{2})(?:\s*([ap])\.?\s*m\.?)?)\s*$/i.exec(line || '');
     if (!m) return null;
     if (m[1]) return { time: null };
+    if (m[4] && (Number(m[2]) < 1 || Number(m[2]) > 12)) return { time: null, bad: true };
     const hr = m[4] ? Number(m[2]) % 12 + (m[4].toLowerCase() === 'p' ? 12 : 0) : Number(m[2]);
     const time = `${String(hr).padStart(2, '0')}:${m[3]}`;
-    return { time: HM.test(time) ? time : null };
+    return HM.test(time) ? { time } : { time: null, bad: true };
+  }
+  const calLineFor = time => (time ? `From your calendar, ${meetingTime(time)}` : 'From your calendar, all day');
+  // The notes with that first line saying a new time (left alone when it's been rewritten).
+  function notesWithTime(notes, time) {
+    const lines = notes.split('\n');
+    if (!calLine(lines[0])) return notes;
+    lines[0] = calLineFor(time);
+    return lines.join('\n');
   }
 
   function load() {
@@ -1546,23 +1607,76 @@ svg { display: block; flex: none; }
     const notes = h('textarea', { class: 'ed-notes', 'aria-label': 'Notes', placeholder: 'Notes', value: x.notes, rows: '2' });
     const links = h('div', { class: 'ed-links' });
     renderLinks(links, x.notes);
+    // A meeting's time also follows its "From your calendar, 10:00" line when that's edited.
+    let firstLine = x.notes.split('\n')[0];
     notes.addEventListener('input', () => {
-      updateTask(x.id, { notes: notes.value });
+      const patch = { notes: notes.value };
+      const line = notes.value.split('\n')[0];
+      const t = find(x.id);
+      if (t && t.meeting && line !== firstLine) {
+        const c = calLine(line);
+        if (c && !c.bad && c.time !== t.meeting.time) {
+          patch.meeting = { ...t.meeting, time: c.time };
+          controls.sync({ time: c.time });
+          shown = { ...shown, time: c.time };
+        }
+      }
+      firstLine = line;
+      updateTask(x.id, patch);
       renderLinks(links, notes.value);
       autoSize(notes);
     });
+    // Puts new notes in the field, keeping the caret where it was in the text.
+    const setNotes = n => {
+      if (notes.value === n) return;
+      const old = notes.value;
+      const focused = document.activeElement === notes;
+      const [s, e] = [notes.selectionStart, notes.selectionEnd];
+      notes.value = n;
+      firstLine = n.split('\n')[0];
+      if (focused) {
+        const shift = n.length - old.length;
+        const oldEnd = old.split('\n')[0].length;
+        const at = p => (p > oldEnd ? Math.max(0, p + shift) : p === oldEnd ? firstLine.length : Math.min(p, firstLine.length));
+        notes.setSelectionRange(at(s), at(e));
+      }
+      renderLinks(links, n);
+      autoSize(notes);
+    };
 
     const controls = Controls(
-      { client: x.client, due: x.due, priority: x.priority },
+      { client: x.client, due: x.due, priority: x.priority, time: x.meeting && x.meeting.time },
       patch => {
+        if ('time' in patch) {
+          const t = find(x.id);
+          if (!t || !t.meeting) return;
+          const n = notesWithTime(t.notes, patch.time);
+          updateTask(x.id, { meeting: { ...t.meeting, time: patch.time }, notes: n });
+          setNotes(n);
+          shown = { ...shown, time: patch.time };
+          return;
+        }
+        if ('due' in patch) shown = { ...shown, due: patch.due };
         if ('client' in patch) patch = { client: patch.client.replace(/\s+/g, ' ').trim().slice(0, 80) };
         updateTask(x.id, patch);
         if ('client' in patch) refreshClients();
         renderHeader();
       },
       `ed-${x.id}`,
-      { onEnter: () => closeCard({ focusRow: true }) }
+      { onEnter: () => closeCard({ focusRow: true }), meeting: !!x.meeting && !x.done }
     );
+    // The calendar moved this meeting while its card is open: show the new day and time.
+    let shown = { due: x.due, time: x.meeting && x.meeting.time };
+    ui.openRefresh = {
+      id: x.id,
+      run() {
+        const t = find(x.id);
+        if (!t) return;
+        const now = { due: t.due, time: t.meeting && t.meeting.time };
+        if (now.due !== shown.due || now.time !== shown.time) { controls.sync(now); shown = now; }
+        setNotes(t.notes);
+      }
+    };
 
     const waitBtn = h('button', { type: 'button', class: 'btn btn-wait', 'aria-pressed': String(x.waiting) }, icon('clock'), 'Waiting on client');
     waitBtn.addEventListener('click', () => {
@@ -1720,6 +1834,44 @@ svg { display: block; flex: none; }
     chips.append(clearBtn);
     root.append(chips);
 
+    // Start time, on a meeting's card only. Emptied, the meeting is all day. A half
+    // typed time (one part cleared to retype it) saves nothing, and leaving the field
+    // like that puts the saved time back.
+    let timeInput = null;
+    let savedTime = HM.test(values.time) ? values.time : null;
+    if (opts.meeting) {
+      timeInput = h('input', { type: 'time', 'aria-label': 'Meeting time', title: 'Meeting time (empty for all day)', value: savedTime || '' });
+      // Saves what the field holds when it's a whole time or empty. Clearing the last
+      // part of a time fires no input event (the value was already ''), so keys and
+      // leaving the field check too.
+      const commitTime = () => {
+        if (timeInput.validity.badInput) return;
+        const next = HM.test(timeInput.value) ? timeInput.value : null;
+        if (next === savedTime) return;
+        savedTime = next;
+        onChange({ time: next });
+        if (!next) announce('All day');
+      };
+      timeInput.addEventListener('input', commitTime);
+      timeInput.addEventListener('keyup', e => { if (e.key === 'Backspace' || e.key === 'Delete') commitTime(); });
+      timeInput.addEventListener('blur', () => {
+        if (timeInput.validity.badInput) timeInput.value = savedTime || '';
+        else commitTime();
+      });
+      if (opts.onEnter) {
+        timeInput.addEventListener('keydown', e => {
+          if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); commitTime(); opts.onEnter(); }
+        });
+      }
+      const field = h('label', { class: 'time-field' }, icon('clock'), timeInput);
+      // The clock opens the browser's time picker, where it has one.
+      field.addEventListener('click', e => {
+        if (e.target === timeInput) return;
+        try { timeInput.showPicker(); } catch (err) { /* typing still works */ }
+      });
+      root.append(field);
+    }
+
     function setDue(k) {
       v.due = k;
       onChange({ due: k });
@@ -1758,6 +1910,7 @@ svg { display: block; flex: none; }
       Object.assign(v, next);
       clientInput.value = v.client || '';
       radios.forEach(r => { r.checked = Number(r.value) === v.priority; });
+      if (timeInput && 'time' in next) { savedTime = HM.test(next.time) ? next.time : null; timeInput.value = savedTime || ''; }
       syncDue();
     };
     syncDue();
@@ -1924,7 +2077,7 @@ svg { display: block; flex: none; }
     clearTimeout(toastTimer);
     toastEl.classList.remove('is-visible');
     toastAction = null;
-    setTimeout(showCalendarAdds, 400); // calendar news that waited for this toast
+    setTimeout(showCalendarNews, 400); // calendar news that waited for this toast
   }
   function runToastAction() {
     if (!toastAction) return;
@@ -2188,6 +2341,14 @@ svg { display: block; flex: none; }
       const tasks = sanitize(listIn);
       if (listIn.length && !tasks.length) throw new Error('not a backup');
       const previous = state.tasks;
+      // A backup from before meetings kept their event: forget what the calendar
+      // import remembered for those tasks, so they're matched up and caught up afresh.
+      const unlinked = new Set(tasks.filter(t => t.meeting && !t.meeting.cal && !(t.meeting.was && t.meeting.was.d)).map(t => t.id));
+      if (unlinked.size) {
+        const f = readFollow();
+        for (const [id, x] of Object.entries(f.ev)) if (isMap(x) && unlinked.has(x.task)) delete f.ev[id];
+        writeFollow(f);
+      }
       if (ui.openId) closeCard({ render: false });
       ui.completing.forEach(clearTimeout);
       ui.completing.clear();
@@ -2242,7 +2403,14 @@ svg { display: block; flex: none; }
         const li = rowOf(ui.openId);
         const ta = li && $('.ed-title', li);
         const nt = li && $('.ed-notes', li);
-        if (t && ta && nt && (nt.value !== t.notes || ta.value.replace(/\s+/g, ' ').trim() !== t.title)) closeCard({ render: false });
+        if (t && ta && nt) {
+          // Another tab's calendar check moving this meeting changes only the notes'
+          // first line: show it here and keep the card open. Anything else closes it.
+          const rest = v => v.split('\n').slice(1).join('\n');
+          const calOnly = rest(nt.value) === rest(t.notes) && calLine(nt.value.split('\n')[0]) && calLine(t.notes.split('\n')[0]);
+          if ((nt.value !== t.notes && !calOnly) || ta.value.replace(/\s+/g, ' ').trim() !== t.title) closeCard({ render: false });
+          else if (ui.openRefresh && ui.openRefresh.id === ui.openId) ui.openRefresh.run();
+        }
       }
       ui.completing.forEach((timer, id) => { const t = find(id); if (!t || !t.done) { clearTimeout(timer); ui.completing.delete(id); } });
       refreshClients();
@@ -2648,17 +2816,32 @@ svg { display: block; flex: none; }
   // its day as the deadline, the rest of that line as the client. Each event comes
   // in once (its id is kept in todo.cal.v1 until its day has passed), so ticking
   // or deleting the task never brings it back. Checked at most once an hour.
+  //
+  // Following moves: the task keeps its event's id (meeting.cal) and the day and
+  // start time the calendar last gave it (meeting.was). When the calendar's day or
+  // time differs from that, the calendar moved the event, and the task takes the new
+  // day or time. A day or time you set yourself stays until the calendar moves that
+  // part again. Because the baseline is on the task, it survives Restore, Undo and
+  // ticking: a task back from an older backup, or ticked while the event moved,
+  // catches up at the next check. Older versions of this page drop meeting.cal and
+  // meeting.was when they save, so todo.calfollow.v1 keeps a copy they never touch:
+  // { tz, ev: { event id: { task, d, t } } }, with t '' for all day.
   const CAL_KEY = 'todo.cal.v1';
+  const FOLLOW_KEY = 'todo.calfollow.v1';
   const CAL_EVERY = 60 * 60 * 1000;
   let calBusy = false;
   let calRetryAt = 0; // after a network failure, wait a few minutes rather than retry every check
   let calFails = 0;   // failed requests in a row while online
   let calShown = [];  // tasks added while nobody was looking, announced when the tab is seen
+  let calMoved = [];  // tasks the calendar moved, announced the same way (see showCalendarMoves)
 
+  const isMap = o => !!o && typeof o === 'object' && !Array.isArray(o);
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const isT = t => t === '' || HM.test(t);
   function readCal() {
     try {
       const c = JSON.parse(localStorage.getItem(CAL_KEY) || 'null');
-      if (c && typeof c === 'object' && c.seen && typeof c.seen === 'object' && !Array.isArray(c.seen)) {
+      if (c && typeof c === 'object' && isMap(c.seen)) {
         return { seen: c.seen, at: Number(c.at) || 0, state: ['ok', 'none', 'error'].includes(c.state) ? c.state : null };
       }
     } catch (e) { /* ignore */ }
@@ -2667,6 +2850,30 @@ svg { display: block; flex: none; }
   function writeCal(c) {
     try { localStorage.setItem(CAL_KEY, JSON.stringify(c)); } catch (e) { /* ignore */ }
   }
+  function readFollow() {
+    try {
+      const f = JSON.parse(localStorage.getItem(FOLLOW_KEY) || 'null');
+      if (f && isMap(f.ev)) return { tz: typeof f.tz === 'string' ? f.tz : '', ev: f.ev };
+    } catch (e) { /* ignore */ }
+    return { tz: '', ev: {} };
+  }
+  function writeFollow(f) {
+    try { localStorage.setItem(FOLLOW_KEY, JSON.stringify(f)); } catch (e) { /* ignore */ }
+  }
+  const followOf = (f, id) => {
+    const x = own(f.ev, id) && f.ev[id];
+    return isMap(x) && isKey(x.d) && isT(x.t) ? { task: typeof x.task === 'string' ? x.task : null, d: x.d, t: x.t } : null;
+  };
+
+  // An event id's parts: a repeating event's occurrence is "UID/<original date>", and
+  // Google gives a series split by "this and following events" the UID "UID_R<stamp>".
+  function idParts(id) {
+    const m = /^(.*)\/(\d{4}-\d{2}-\d{2})$/.exec(id || '');
+    const series = m ? m[1] : id || '';
+    return { series, date: m ? m[2] : null, base: series.replace(/_R\d{8}(T\d{6}Z?)?(?=@|$)/, '') };
+  }
+  const minutesOf = hm => Number(hm.slice(0, 2)) * 60 + Number(hm.slice(3));
+  const hmOf = n => { const m = ((n % 1440) + 1440) % 1440; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
 
   // One tab at a time, so two open tabs can't both add the same event.
   const calLock = fn => (navigator.locks && navigator.locks.request ? navigator.locks.request('todo-calendar', fn) : fn());
@@ -2697,9 +2904,11 @@ svg { display: block; flex: none; }
     const body = await res.json().catch(() => null);
     const today = todayKey();
     const cal = readCal(); // re-read: another tab may have just added some
+    const follow = readFollow();
     // An id is kept until its event's day (as last seen) is two days gone.
     const forgetBefore = addDays(today, -2);
     for (const [id, day] of Object.entries(cal.seen)) if (!isKey(day) || day < forgetBefore) delete cal.seen[id];
+    for (const id of Object.keys(follow.ev)) { const x = followOf(follow, id); if (!x || x.d < forgetBefore) delete follow.ev[id]; }
     cal.at = Date.now();
     if (!res.ok || !body || !Array.isArray(body.events)) {
       // 404 means no calendar link on the Worker (or an older Worker); anything else is a broken link.
@@ -2709,53 +2918,143 @@ svg { display: block; flex: none; }
       return;
     }
     cal.state = 'ok';
+    // Times come in the list's time zone. After a change of zone every meeting's
+    // time may shift; the tasks follow without a toast saying the calendar moved
+    // them, and a time you set yourself shifts by the same amount.
+    const tz = currentTz();
+    const newZone = !!follow.tz && follow.tz !== tz;
+    follow.tz = tz;
+    const events = body.events.slice(0, 200).filter(e =>
+      e && typeof e.id === 'string' && e.id && e.id.length <= 400 && e.id !== '__proto__' &&
+      typeof e.t === 'string' && e.t.trim() && isKey(e.d) && e.d >= today);
+    const ids = new Set(events.map(e => e.id));
     // Already on the list: same title and day, and the same client (or none, when typed by hand).
     const have = state.tasks.map(t => ({ title: t.title.toLowerCase(), due: t.due, client: (t.client || '').toLowerCase() }));
     const onList = (title, due, client) => have.some(h => h.title === title && h.due === due && (h.client === client || !h.client));
     const added = [];
-    for (const e of body.events.slice(0, 200)) {
-      if (!e || typeof e.id !== 'string' || !e.id || e.id.length > 400 || typeof e.t !== 'string' || !e.t.trim() || !isKey(e.d) || e.d < today) continue;
-      // Seen before: just follow it if it moved later, so it isn't forgotten early.
-      if (cal.seen[e.id]) { if (e.d > cal.seen[e.id]) cal.seen[e.id] = e.d; continue; }
-      cal.seen[e.id] = e.d;
+    const moved = [];
+    let changed = false;
+    const link = (t, id) => { t.meeting = { ...t.meeting, cal: id }; changed = true; return [t]; };
+
+    for (const e of events) {
       const title = e.t.replace(/\s+/g, ' ').trim().slice(0, 500);
       const client = normalizeClient(typeof e.c === 'string' ? e.c : '');
-      if (onList(title.toLowerCase(), e.d, client.toLowerCase())) continue;
-      const time = typeof e.time === 'string' && /^\d{2}:\d{2}$/.test(e.time) ? e.time : null;
-      const at = time ? `From your calendar, ${meetingTime(time)}` : 'From your calendar, all day';
+      const time = typeof e.time === 'string' && HM.test(e.time) ? e.time : null;
+      const known = own(cal.seen, e.id) && isKey(cal.seen[e.id]) ? cal.seen[e.id] : null;
+      const fe = followOf(follow, e.id);
+      const same = t => !t.done && t.meeting && t.title.toLowerCase() === title.toLowerCase() && (t.client || '').toLowerCase() === client.toLowerCase();
+
+      let mine = state.tasks.filter(t => t.meeting && t.meeting.cal === e.id);
+      // An older page saved the list and dropped the link: the follow store knows the task.
+      if (!mine.length && fe && fe.task) {
+        const t = find(fe.task);
+        if (t && t.meeting && !t.meeting.cal) mine = link(t, e.id);
+      }
+      // Imported before tasks kept their event (seen by an older version of this page,
+      // never by this one, which leaves a follow entry): the open meeting with this
+      // name and client on the day the event was last seen, or its new day, or its
+      // original day (a repeating event's occurrence), or the only such meeting up to
+      // then (from today for an occurrence, so last week's one isn't taken).
+      if (!mine.length && known && !fe) {
+        const open = state.tasks.filter(t => same(t) && !t.meeting.cal);
+        const occ = idParts(e.id).date;
+        const pool = occ ? open.filter(t => t.due && t.due >= today && t.due <= known) : open.filter(t => !t.due || t.due <= known);
+        const t = open.find(t => t.due === known) || open.find(t => t.due === e.d) || (occ && open.find(t => t.due === occ)) || (pool.length === 1 ? pool[0] : null);
+        if (t) mine = link(t, e.id);
+      }
+      // A new id for a meeting already on the list: the series was split ("this and
+      // following events" gives a new UID), moved to another weekday ("all events"
+      // keeps the UID but changes the occurrence's date), or the event was made again.
+      // The open meeting with this name and client whose event is gone, from the same
+      // series within a week and not yet past (a past occurrence is gone only because
+      // it's over), or else on this day.
+      if (!mine.length && !known && !fe) {
+        const n = idParts(e.id);
+        const open = state.tasks.filter(t => same(t) && (!t.meeting.cal || !ids.has(t.meeting.cal)));
+        const near = open.filter(t => {
+          const o = idParts(t.meeting.cal);
+          return t.meeting.cal && o.base === n.base && (o.series !== n.series || o.date !== n.date) &&
+            t.due && t.due >= today && Math.abs(diffDays(t.due, e.d)) <= 6;
+        }).sort((a, b) => Math.abs(diffDays(a.due, e.d)) - Math.abs(diffDays(b.due, e.d)));
+        const t = near[0] || open.find(t => t.due === e.d);
+        if (t) mine = link(t, e.id);
+      }
+
+      if (known || fe || mine.length) {
+        for (const t of mine) {
+          if (t.done) continue; // its baseline stays, so un-ticking it catches up
+          // The baseline: the task's own was, when it has a day (set by this page);
+          // else the follow store's copy; else a time-only was (an older page's time).
+          const w = t.meeting.was || {};
+          const f = fe && (fe.task === t.id || !fe.task) ? fe : null;
+          const full = isKey(w.d);
+          const baseD = full ? w.d : f ? f.d : null;
+          const baseT = full && isT(w.t) ? w.t : f ? f.t : isT(w.t) ? w.t : undefined;
+          // Nothing remembered (imported by an older page): the task's own day and time
+          // are taken as what the calendar last said, so it catches up.
+          const catchUp = !baseD || baseT === undefined;
+          const from = { due: t.due, time: t.meeting.time };
+          if (baseD ? e.d !== baseD : t.due !== e.d) t.due = e.d;
+          if (baseT === undefined ? from.time !== time : (time || '') !== baseT) {
+            let next = time;
+            // A new time zone moved the calendar's time, and you had set your own:
+            // yours moves by the same amount.
+            if (newZone && time && baseT && from.time && from.time !== baseT) next = hmOf(minutesOf(from.time) + minutesOf(time) - minutesOf(baseT));
+            if (next !== from.time) { t.meeting = { ...t.meeting, time: next }; t.notes = notesWithTime(t.notes, next); }
+          }
+          const nw = { d: e.d, t: time || '' };
+          if (!t.meeting.was || t.meeting.was.d !== nw.d || t.meeting.was.t !== nw.t) { t.meeting = { ...t.meeting, was: nw }; changed = true; }
+          const day = t.due !== from.due;
+          const at = t.meeting.time !== from.time;
+          if (day || at) moved.push({ id: t.id, tm: time, catchUp, from, to: { due: t.due, time: t.meeting.time } });
+        }
+        cal.seen[e.id] = e.d;
+        const keep = mine.find(t => !t.done) || mine[0];
+        follow.ev[e.id] = { task: keep ? keep.id : fe ? fe.task : null, d: e.d, t: time || '' };
+        continue;
+      }
+      cal.seen[e.id] = e.d;
+      if (onList(title.toLowerCase(), e.d, client.toLowerCase())) { follow.ev[e.id] = { task: null, d: e.d, t: time || '' }; continue; }
       const [t] = sanitize([{
         id: uid(),
         title,
         client,
         due: e.d,
         priority: 2,
-        notes: [at, typeof e.notes === 'string' ? e.notes.slice(0, 2000) : ''].filter(Boolean).join('\n'),
-        meeting: { time },
+        notes: [calLineFor(time), typeof e.notes === 'string' ? e.notes.slice(0, 2000) : ''].filter(Boolean).join('\n'),
+        meeting: { time, cal: e.id, was: { d: e.d, t: time || '' } },
         createdAt: new Date().toISOString()
       }]);
       if (!t) continue;
       state.tasks.push(t);
+      follow.ev[e.id] = { task: t.id, d: e.d, t: time || '' };
       have.push({ title: title.toLowerCase(), due: e.d, client: client.toLowerCase() });
       added.push(t);
     }
-    if (added.length) save();
+    if (added.length || moved.length || changed) save();
     writeCal(cal);
+    writeFollow(follow);
     renderPhone();
-    if (!added.length) return;
-    refreshClients();
+    if (!added.length && !moved.length) return;
+    if (added.length) refreshClients();
     renderHeader();
     renderList();
+    const r = ui.openRefresh;
+    if (r && r.id === ui.openId && moved.some(m => m.id === r.id)) r.run();
     calShown.push(...added.map(t => t.id));
-    showCalendarAdds();
+    if (!newZone) calMoved.push(...moved);
+    showCalendarNews();
   }
 
-  // Say what came in, once someone can see it: not in a hidden tab, and not over
-  // another toast (an Undo or a question stays put; this waits until it's gone).
-  function showCalendarAdds() {
+  // Say what came in or moved, once someone can see it: not in a hidden tab, and not
+  // over another toast (an Undo or a question stays put; this waits until it's gone).
+  function showCalendarNews() {
     const ids = calShown.filter(id => find(id));
-    if (!ids.length) { calShown = []; return; }
+    if (!ids.length) { calShown = []; showCalendarMoves(); return; }
     if (document.hidden || toastEl.classList.contains('is-visible')) return;
     calShown = [];
+    // The add toast and the row already show where a new task is now.
+    calMoved = calMoved.filter(m => !ids.includes(m.id));
     for (const id of ids) {
       const li = rowOf(id);
       if (li) { li.classList.add('is-new'); setTimeout(() => li.classList.remove('is-new'), 1900); }
@@ -2776,7 +3075,50 @@ svg { display: block; flex: none; }
     });
   }
 
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(showCalendarAdds, 300); });
+  // "Your calendar moved “Standup” to Thu 3 Dec at 11:00", or, for a task an older
+  // version of this page imported and nothing was remembered to compare,
+  // "Updated “Standup” to 11:00 from your calendar". No Undo: the card's own fields
+  // change it back, and a change you make stays until the calendar moves that part again.
+  function showCalendarMoves() {
+    // Each entry has from (the task before) and to (as the calendar left it); several
+    // moves of one task merge into the first from and the last to.
+    const byId = new Map();
+    for (const m of calMoved) {
+      const was = byId.get(m.id);
+      byId.set(m.id, was ? { ...m, catchUp: m.catchUp && was.catchUp, from: was.from } : m);
+    }
+    // Only what's still true when someone looks: the task is just as the calendar left
+    // it (not gone, ticked, or changed since, by you or another tab) and isn't back
+    // where it started.
+    const news = [...byId.values()].map(m => ({ ...m, t: find(m.id) })).filter(m =>
+      m.t && !m.t.done && m.t.meeting && m.t.due === m.to.due && m.t.meeting.time === m.to.time &&
+      (m.to.due !== m.from.due || m.to.time !== m.from.time));
+    if (!news.length) { calMoved = []; return; }
+    if (document.hidden || toastEl.classList.contains('is-visible')) return;
+    calMoved = [];
+    for (const m of news) {
+      const li = rowOf(m.id);
+      if (li) { li.classList.add('is-new'); setTimeout(() => li.classList.remove('is-new'), 1900); }
+    }
+    const catchUp = news.every(m => m.catchUp);
+    if (news.length > 1) { toast(catchUp ? `Updated ${news.length} meetings from your calendar` : `Your calendar moved ${news.length} meetings`); return; }
+    const [{ t, from, to, tm: calTime }] = news;
+    const name = `“${truncate(t.title, 40)}”`;
+    const time = to.time;
+    const tm = time ? meetingTime(time) : '';
+    let dl = to.due !== from.due && to.due ? dateLabel(to.due) : '';
+    if (/^(Today|Tomorrow|Yesterday)$/.test(dl)) dl = dl.toLowerCase();
+    // The time is named when it moved, or beside a new day when it's the calendar's own.
+    let when;
+    if (dl && time !== from.time) when = tm ? `${dl} at ${tm}` : `${dl}, all day`;
+    else if (dl) when = time && time === calTime ? `${dl} at ${tm}` : dl;
+    else when = tm || 'all day';
+    if (catchUp) toast(`Updated ${name} to ${when} from your calendar`);
+    else if (when === 'all day') toast(`Your calendar made ${name} all day`);
+    else toast(`Your calendar moved ${name} to ${when}`);
+  }
+
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(showCalendarNews, 300); });
 
   /* ================= Daily backup to Google Drive ================= */
   // When the Worker has a Google Drive backup set up (see the README), the footer

@@ -148,7 +148,12 @@ globalThis.fetch = realFetch;
   assert.equal(r.status, 404);
   assert.deepEqual(await r.json(), { error: 'no calendar' });
   env.CALENDAR_ICS = 'https://calendar.example/x.ics';
-  globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => cal });
+  // The route reads today's date, so its event is a few days from now.
+  const soon = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10).replace(/-/g, '');
+  const routeCal = ics(['BEGIN:VCALENDAR', 'VERSION:2.0', ...MALTA,
+    ...ev('timed@google.com', [`DTSTART;TZID=Europe/Malta:${soon}T100000`, `DTEND;TZID=Europe/Malta:${soon}T110000`, 'SUMMARY:Advent podcast recording', 'DESCRIPTION:work MSSP']),
+    'END:VCALENDAR']);
+  globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => routeCal });
   r = await get('/calendar?tz=America/New_York');
   const body = await r.json();
   assert.equal(r.status, 200);
