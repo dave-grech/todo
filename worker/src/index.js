@@ -304,6 +304,8 @@ const SMALL_WORDS = new Set(['a', 'an', 'and', 'at', 'by', 'for', 'from', 'in', 
 
 export function summary(data, now) {
   const today = localParts(now, data.tz).key;
+  // A backlog task stays out until its day comes round; from then it's like any task.
+  data = { ...data, tasks: data.tasks.filter(x => !x.b || x.d <= today) };
   // Same order as the app's groups: higher priority first, then earlier deadline,
   // then meetings by their time.
   const due = data.tasks.filter(x => x.d === today).sort((a, b) => b.p - a.p || byTime(a, b));
@@ -492,7 +494,8 @@ export function clean(body) {
       .map(x => ({
         t: oneLine(x.t, 200), c: oneLine(x.c, 80), d: x.d, p: [1, 2, 3].includes(x.p) ? x.p : 2,
         ...(typeof x.m === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(x.m) ? { m: x.m } : {}), // a meeting's start time
-        ...(x.o === 1 ? { o: 1 } : {}) // ongoing: its deadline is when it ends
+        ...(x.o === 1 ? { o: 1 } : {}), // ongoing: its deadline is when it ends
+        ...(x.b === 1 ? { b: 1 } : {}) // in the backlog until its deadline, when it comes back
       }))
       .filter(x => x.t)
   };

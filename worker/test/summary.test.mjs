@@ -335,4 +335,26 @@ assert.equal(puts[0][1].expirationTtl, 30 * 86400);
   assert.equal(last.message, '• December retainer work\u00a0·\u00a0Lizard');
 }
 
+// Backlog tasks: kept (b: 1) but left out until their day, then due like any task.
+{
+  const b = clean({ tz: 'Europe/Malta', lang: 'en-GB', waiting: 0, tasks: [
+    { t: 'Rebrand ideas', c: 'Lizard', d: '2026-11-28', p: 3, b: 1 },
+    { t: 'Kickoff call', c: 'Fowler', d: '2026-11-30', p: 2 },
+    { t: 'Bogus flag', c: '', d: '2026-12-01', p: 2, b: 'yes' },
+    { t: 'Ongoing in backlog', c: '', d: '2026-12-20', p: 2, o: 1, b: 1 }
+  ] });
+  assert.equal(b.tasks[0].b, 1);
+  assert.equal(b.tasks[2].b, undefined, 'only b: 1 counts');
+  // Friday 27 Nov: the backlog task tomorrow isn't the next deadline, nor counted as ongoing.
+  const r = summary(b, fri8);
+  assert.deepEqual(r.message.split('\n'), ['Next due Mon 30 Nov', '• Kickoff call\u00a0·\u00a0Fowler']);
+  // Only backlog ahead: nothing coming up.
+  const only = summary(clean({ tz: 'Europe/Malta', lang: 'en-GB', waiting: 0, tasks: [{ t: 'Rebrand ideas', c: 'Lizard', d: '2026-11-30', p: 2, b: 1 }] }), fri8);
+  assert.equal(only.message, 'No deadlines coming up.');
+  // On its day it's back: due like any task.
+  const back = summary(clean({ tz: 'Europe/Malta', lang: 'en-GB', waiting: 0, tasks: [{ t: 'Rebrand ideas', c: 'Lizard', d: '2026-11-27', p: 2, b: 1 }] }), fri8);
+  assert.equal(back.title, '1 due today');
+  assert.equal(back.message, '• Rebrand ideas\u00a0·\u00a0Lizard');
+}
+
 console.log('summary tests passed');

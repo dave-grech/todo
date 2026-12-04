@@ -452,7 +452,8 @@ svg { display: block; flex: none; }
 .btn-primary:hover { background: var(--accent-hover); color: var(--on-accent); }
 .btn-primary:active { background: var(--accent-hover); transform: translateY(0.5px); }
 .btn-wait[aria-pressed="true"],
-.btn-ongoing[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; box-shadow: inset 0 0 0 1px var(--accent-strong); }
+.btn-ongoing[aria-pressed="true"],
+.btn-backlog[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; box-shadow: inset 0 0 0 1px var(--accent-strong); }
 .btn-delete:hover { background: var(--late-soft); color: var(--late); }
 
 /* ---------- Filter bar ---------- */
@@ -692,20 +693,30 @@ svg { display: block; flex: none; }
 .ed-link span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ed-link svg { width: 13px; height: 13px; }
 .ed-link:hover { background: var(--accent-soft); }
+/* The row reaches past the card's text edge by a button's padding, so every
+   button's label lines up with the text above, on a wrapped line too. */
 .ed-actions {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
-  margin-top: var(--space-1);
+  margin: var(--space-1) calc(var(--space-3) * -1) 0;
   padding-top: var(--space-3);
+}
+.ed-actions::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: var(--space-3);
+  right: var(--space-3);
   border-top: 1px solid var(--line);
 }
-.ed-actions > .btn:first-child { margin-left: calc(var(--space-3) * -1); }
-.ed-actions > .btn:last-child { margin-right: calc(var(--space-3) * -1); }
 .ed-actions .spacer { flex: 1; }
 
-/* ---------- Done ---------- */
+/* ---------- Backlog and Done (folded sections) ---------- */
+.group-backlog + .group-done { margin-top: var(--space-4); }
+.backlog-toggle,
 .done-toggle {
   display: inline-flex;
   align-items: center;
@@ -719,13 +730,20 @@ svg { display: block; flex: none; }
   color: var(--ink-2);
   transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
+.backlog-toggle:hover,
 .done-toggle:hover { background: var(--hover); color: var(--ink); }
+.backlog-toggle svg,
 .done-toggle svg { width: 14px; height: 14px; transition: transform var(--dur) var(--ease-out); }
+.backlog-toggle[aria-expanded="true"] svg,
 .done-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.backlog-toggle .count,
 .done-toggle .count { font-weight: 400; font-variant-numeric: tabular-nums; }
 .done-head { margin: 0; font: inherit; }
+.backlog-body,
 .done-body { margin-top: var(--space-1); }
+.backlog-body[hidden],
 .done-body[hidden] { display: none; }
+.back-on { color: var(--ink-2); }
 .done-foot { padding: var(--space-2) 0 0 var(--space-1); }
 
 /* ---------- Empty ---------- */
@@ -1016,6 +1034,7 @@ svg { display: block; flex: none; }
     clock: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.75V8l2.25 1.5"/></svg>',
     chevron: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5"/></svg>',
     person: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="5.5" r="2.75"/><path d="M2.75 13.75c.8-2.6 2.85-4 5.25-4s4.45 1.4 5.25 4"/></svg>',
+    backlog: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="3.5" rx="1"/><path d="M3.25 6.5v5.25c0 .69.56 1.25 1.25 1.25h7c.69 0 1.25-.56 1.25-1.25V6.5M6.5 9.25h3"/></svg>',
     span: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.75 4.75v6.5M13.25 4.75v6.5M2.75 8h10.5"/></svg>',
     link: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6.75 9.25a2.75 2.75 0 0 0 3.9 0l2.1-2.1a2.75 2.75 0 0 0-3.9-3.9l-.6.6"/><path d="M9.25 6.75a2.75 2.75 0 0 0-3.9 0l-2.1 2.1a2.75 2.75 0 0 0 3.9 3.9l.6-.6"/></svg>'
   };
@@ -1091,7 +1110,7 @@ svg { display: block; flex: none; }
   let storageOk = true;
   let state = { tasks: [] };
   let view = null; // the phone's read-only copy: { url, key, copy, error, checkedAt }
-  let prefs = { doneOpen: false, lastBackup: null, theme: null };
+  let prefs = { doneOpen: false, backlogOpen: false, lastBackup: null, theme: null };
   const ui = {
     openId: null,
     openSnapshot: null,
@@ -1127,6 +1146,7 @@ svg { display: block; flex: none; }
         meeting: meetingOf(t, notes),
         waiting,
         ongoing: !!t.ongoing,
+        backlog: !!t.backlog && !(isKey(t.due) && t.due <= todayKey()),
         waitingSince: waiting ? (isKey(t.waitingSince) ? t.waitingSince : todayKey()) : null,
         done: !!t.done,
         doneAt: t.done && typeof t.doneAt === 'string' && keyOfIso(t.doneAt) ? t.doneAt : (t.done ? new Date().toISOString() : null),
@@ -1192,7 +1212,33 @@ svg { display: block; flex: none; }
     if (!raw) return { tasks: [] };
     try {
       const data = JSON.parse(raw);
-      return { tasks: sanitize(Array.isArray(data) ? data : data && data.tasks) };
+      const list = Array.isArray(data) ? data : data && data.tasks;
+      const tasks = sanitize(list);
+      if (!view && Array.isArray(list) && list.length) {
+        if (list.every(t => !t || typeof t !== 'object' || !('backlog' in t))) {
+          // Saved by an older version of this page (this one writes backlog on every
+          // task): put back the backlog flags it dropped. Only for a task still on the
+          // deadline it went in with, before that day: one the older page gave another
+          // date, or whose day came round, has left the backlog. Nothing is written
+          // here (that could cross the older tab's next save); the next save does it.
+          const today = todayKey();
+          let pairs = [];
+          try { pairs = JSON.parse(localStorage.getItem(BACKLOG_KEY) || '[]'); } catch (e) { /* ignore */ }
+          const keep = new Map((Array.isArray(pairs) ? pairs : [])
+            .filter(p => Array.isArray(p) && typeof p[0] === 'string')
+            .map(p => [p[0], isKey(p[1]) ? p[1] : null]));
+          let back = false;
+          for (const t of tasks) {
+            if (t.backlog || !keep.has(t.id)) continue;
+            const due = keep.get(t.id);
+            if ((t.due || null) === due && !(due && due <= today)) { t.backlog = true; back = true; }
+          }
+          if (back) setTimeout(() => queueSync(), 0);
+        } else {
+          writeBacklogIds(tasks);
+        }
+      }
+      return { tasks };
     } catch (e) {
       try { localStorage.setItem(`${STORE_KEY}.unreadable.${Date.now()}`, raw); } catch (e2) { /* ignore */ }
       showNotice("Your saved tasks couldn't be read, so the list started fresh. The old data is kept in this browser; restore a backup to get your tasks back.");
@@ -1200,10 +1246,19 @@ svg { display: block; flex: none; }
     }
   }
 
+  // The tasks in the backlog as [id, deadline] pairs, in a key older versions of this
+  // page never write: they drop the backlog flag when they save, and load() puts it
+  // back from here. Only a full list from this version rewrites it.
+  const BACKLOG_KEY = 'todo.backlog.v1';
+  function writeBacklogIds(tasks) {
+    try { localStorage.setItem(BACKLOG_KEY, JSON.stringify(tasks.filter(t => t.backlog).map(t => [t.id, t.due || null]))); } catch (e) { /* ignore */ }
+  }
+
   function save() {
     if (!storageOk || view) return; // the phone view never keeps tasks of its own
     try {
       localStorage.setItem(STORE_KEY, JSON.stringify({ version: 1, tasks: state.tasks }));
+      writeBacklogIds(state.tasks);
       queueSync();
     } catch (e) {
       showNotice("Your last change couldn't be saved because this browser's storage is full or blocked. Download a backup before closing the tab.");
@@ -1215,11 +1270,12 @@ svg { display: block; flex: none; }
       const p = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {};
       return {
         doneOpen: !!p.doneOpen,
+        backlogOpen: !!p.backlogOpen,
         lastBackup: typeof p.lastBackup === 'string' ? p.lastBackup : null,
         theme: p.theme === 'light' || p.theme === 'dark' ? p.theme : null
       };
     } catch (e) {
-      return { doneOpen: false, lastBackup: null, theme: null };
+      return { doneOpen: false, backlogOpen: false, lastBackup: null, theme: null };
     }
   }
   function savePrefs() {
@@ -1239,6 +1295,7 @@ svg { display: block; flex: none; }
       meeting: null,
       waiting: false,
       ongoing: false,
+      backlog: false,
       waitingSince: null,
       done: false,
       doneAt: null,
@@ -1308,9 +1365,14 @@ svg { display: block; flex: none; }
     { id: 'ongoing', label: 'Ongoing' },
     { id: 'none', label: 'No deadline' }
   ];
-  const groupLabel = id => (GROUPS.find(g => g.id === id) || { label: 'Waiting on client' }).label;
+  const groupLabel = id => (GROUPS.find(g => g.id === id) || { label: id === 'backlog' ? 'Backlog' : 'Waiting on client' }).label;
+
+  // In the backlog: kept folded away until you bring it back, or until its deadline
+  // (if it has one) comes round. Then it files like any task.
+  const inBacklog = (t, today) => !!t.backlog && !(t.due && t.due <= today);
 
   function bucketOf(t, today) {
+    if (inBacklog(t, today)) return 'backlog';
     if (t.waiting) return 'waiting';
     // Ongoing: its deadline is when it ends, so it stays here until that day, then
     // files like any task (Today, then Overdue).
@@ -1347,17 +1409,18 @@ svg { display: block; flex: none; }
   function renderHeader() {
     const t = todayKey();
     $('#today-label').textContent = fmtHeading.format(dateOf(t));
-    const open = state.tasks.filter(x => !x.done && !x.waiting);
+    const listed = state.tasks.filter(x => !x.done && !inBacklog(x, t));
+    const open = listed.filter(x => !x.waiting);
     const overdue = open.filter(x => x.due && x.due < t).length;
     const dueToday = open.filter(x => x.due === t).length;
-    const waiting = view ? (view.copy ? view.copy.waiting : 0) : state.tasks.filter(x => !x.done && x.waiting).length;
+    const waiting = view ? (view.copy ? view.copy.waiting : 0) : listed.filter(x => x.waiting).length;
     // The phone's copy carries ongoing tasks with a deadline; the ones without come as a count.
     const ongoing = open.filter(x => x.ongoing && (!x.due || x.due > t)).length + (view && view.copy ? view.copy.ongoing : 0);
 
     const summary = $('#summary');
     summary.textContent = '';
     const parts = [];
-    if (state.tasks.some(x => !x.done) || waiting || ongoing) {
+    if (listed.length || waiting || ongoing) {
       parts.push(document.createTextNode(dueToday ? `${dueToday} due today` : 'Nothing due today'));
       if (overdue) parts.push(h('span', { class: 'late' }, `${overdue} overdue`));
       if (waiting) parts.push(document.createTextNode(`${waiting} waiting on client`));
@@ -1440,7 +1503,11 @@ svg { display: block; flex: none; }
 
     const buckets = new Map(GROUPS.map(g => [g.id, []]));
     buckets.set('waiting', []);
+    buckets.set('backlog', []);
     active.forEach(x => buckets.get(bucketOf(x, t)).push(x));
+    // The phone's read-only view leaves the backlog out.
+    const backlog = view ? [] : buckets.get('backlog');
+    const listed = active.length - buckets.get('backlog').length;
 
     for (const g of GROUPS) {
       const items = buckets.get(g.id);
@@ -1449,11 +1516,12 @@ svg { display: block; flex: none; }
     const waiting = buckets.get('waiting');
     if (waiting.length) list.append(groupEl({ id: 'waiting', label: 'Waiting on client' }, waiting.sort(byWaiting), t));
 
-    if (!active.length) list.append(emptyEl(done.length));
+    if (!listed) list.append(emptyEl(done.length, backlog.length));
+    if (backlog.length) list.append(backlogEl(backlog.sort(byUrgency), t));
     if (done.length) list.append(doneEl(done.sort(byDoneDesc), t));
 
     if (animate) playFlip(first);
-    renderFilterBar(active.length);
+    renderFilterBar(listed);
 
     if (keep) {
       const i = keep.ids.indexOf(keep.id);
@@ -1496,6 +1564,11 @@ svg { display: block; flex: none; }
 
   function dueText(x, gid, t) {
     if (!x.due) return null;
+    if (gid === 'backlog') {
+      const d = diffDays(t, x.due);
+      const when = d === 1 ? 'tomorrow' : d < 7 ? fmtWeekday.format(dateOf(x.due)) : dateLabel(x.due);
+      return { text: `Back ${when}`, late: false, sr: 'In the backlog, ', title: `Back on the list ${fmtLong.format(dateOf(x.due))}`, cls: 'back-on' };
+    }
     if (gid === 'ongoing') {
       const d = diffDays(t, x.due);
       const end = d === 1 ? 'tomorrow' : d < 7 ? fmtWeekday.format(dateOf(x.due)) : dateLabel(x.due);
@@ -1540,7 +1613,7 @@ svg { display: block; flex: none; }
       ));
     }
     const due = dueText(x, gid, t);
-    if (due) m.append(h('span', { class: 'due' + (due.late ? ' is-late' : ''), title: due.title }, h('span', { class: 'sr-only' }, due.sr || (due.late ? 'Overdue, ' : 'Due ')), due.text));
+    if (due) m.append(h('span', { class: 'due' + (due.late ? ' is-late' : '') + (due.cls ? ` ${due.cls}` : ''), title: due.title }, h('span', { class: 'sr-only' }, due.sr || (due.late ? 'Overdue, ' : 'Due ')), due.text));
     m.append(prioEl(x.priority));
     return m;
   }
@@ -1659,6 +1732,14 @@ svg { display: block; flex: none; }
         if ('due' in patch) shown = { ...shown, due: patch.due };
         if ('client' in patch) patch = { client: patch.client.replace(/\s+/g, ' ').trim().slice(0, 80) };
         updateTask(x.id, patch);
+        if ('due' in patch) {
+          const t = find(x.id);
+          if (t && t.backlog && t.due && t.due <= todayKey()) {
+            updateTask(x.id, { backlog: false });
+            backlogBtn.setAttribute('aria-pressed', 'false');
+            announce('Back on the list');
+          }
+        }
         if ('client' in patch) refreshClients();
         renderHeader();
       },
@@ -1675,6 +1756,7 @@ svg { display: block; flex: none; }
         const now = { due: t.due, time: t.meeting && t.meeting.time };
         if (now.due !== shown.due || now.time !== shown.time) { controls.sync(now); shown = now; }
         setNotes(t.notes);
+        backlogBtn.setAttribute('aria-pressed', String(inBacklog(t, todayKey())));
       }
     };
 
@@ -1700,6 +1782,17 @@ svg { display: block; flex: none; }
       announce(o ? (t.due ? `Ongoing until ${fmtLong.format(dateOf(t.due))}` : 'Ongoing') : 'No longer ongoing');
     });
 
+    // Backlog: folds the task away below the list (with Undo), or brings it back.
+    const backlogBtn = h('button', { type: 'button', class: 'btn btn-backlog', 'aria-pressed': String(inBacklog(x, todayKey())), title: 'Keep it in the backlog until you bring it back, or until its deadline' }, icon('backlog'), 'Backlog');
+    backlogBtn.addEventListener('click', () => {
+      const t = find(x.id);
+      if (!t) return;
+      const shown = backlogBtn.getAttribute('aria-pressed') === 'true';
+      // Changed meanwhile (the day came round, another tab): show that rather than act.
+      if (inBacklog(t, todayKey()) !== shown) { backlogBtn.setAttribute('aria-pressed', String(!shown)); return; }
+      setBacklog(x.id, !shown);
+    });
+
     const delBtn = h('button', { type: 'button', class: 'btn btn-delete' }, 'Delete');
     delBtn.addEventListener('click', () => deleteTask(x.id));
     const closeBtn = h('button', { type: 'button', class: 'btn' }, 'Close');
@@ -1711,7 +1804,7 @@ svg { display: block; flex: none; }
         notes,
         links,
         controls,
-        h('div', { class: 'ed-actions' }, x.done ? null : waitBtn, x.done ? null : ongoingBtn, h('span', { class: 'spacer' }), delBtn, closeBtn)
+        h('div', { class: 'ed-actions' }, x.done ? null : waitBtn, x.done ? null : ongoingBtn, x.done ? null : backlogBtn, h('span', { class: 'spacer' }), delBtn, closeBtn)
       )
     );
     return li;
@@ -1723,7 +1816,7 @@ svg { display: block; flex: none; }
     el.style.height = el.scrollHeight + 'px';
   }
 
-  function emptyEl(doneCount) {
+  function emptyEl(doneCount, backlogCount = 0) {
     if (view) return viewEmptyEl();
     if (!state.tasks.length) {
       return h('div', { class: 'empty' },
@@ -1735,13 +1828,29 @@ svg { display: block; flex: none; }
     if (ui.filter) {
       return h('div', { class: 'empty' },
         h('h2', null, `Nothing open for ${ui.filter}`),
-        h('p', null, doneCount ? 'Everything for this client is done.' : 'Add a task above and it will be filed under this client.')
+        h('p', null, backlogCount
+          ? `${plural(backlogCount, 'task waits', 'tasks wait')} in the backlog below.`
+          : doneCount ? 'Everything for this client is done.' : 'Add a task above and it will be filed under this client.')
       );
     }
     return h('div', { class: 'empty' },
       h('h2', null, 'All clear'),
-      h('p', null, 'Nothing left to do. New tasks will show up here.')
+      h('p', null, backlogCount
+        ? `Nothing left to do for now. ${plural(backlogCount, 'task waits', 'tasks wait')} in the backlog below.`
+        : 'Nothing left to do. New tasks will show up here.')
     );
+  }
+
+  // Folded below the list like Done: things you'll get to later.
+  function backlogEl(items, t) {
+    const open = prefs.backlogOpen;
+    const toggle = h('button', { type: 'button', class: 'backlog-toggle', 'data-action': 'toggle-backlog', 'aria-expanded': String(open), 'aria-controls': 'backlog-body' },
+      icon('chevron'), 'Backlog', h('span', { class: 'count' }, h('span', { class: 'sr-only' }, ', '), String(items.length))
+    );
+    const body = h('div', { class: 'backlog-body', id: 'backlog-body', hidden: !open },
+      h('ul', { class: 'tasks' }, items.map(x => taskEl(x, 'backlog', t)))
+    );
+    return h('section', { class: 'group group-backlog', 'aria-label': 'Backlog' }, h('h2', { class: 'done-head' }, toggle), body);
   }
 
   function doneEl(items, t) {
@@ -1993,6 +2102,58 @@ svg { display: block; flex: none; }
     }
   }
 
+  // Into the backlog or back out of it. The card closes, the task moves (folded away,
+  // or into its group on the list), and Undo puts it back as it was. A task due today
+  // or earlier would come straight back out, so it goes in without its deadline.
+  function setBacklog(id, on) {
+    const t = find(id);
+    if (!t || inBacklog(t, todayKey()) === on) return;
+    const order = $$('#list .task').map(el => el.dataset.id);
+    const was = { backlog: t.backlog, due: t.due };
+    const dropDue = on && !!t.due && t.due <= todayKey();
+    if (ui.openId === id) closeCard({ render: false });
+    updateTask(id, on ? { backlog: true, ...(dropDue ? { due: null } : {}) } : { backlog: false });
+    renderHeader();
+    renderList({ force: true });
+    if (on) focusNear(order, id);
+    else {
+      focusIn(id, '.task-main');
+      const li = rowOf(id);
+      if (li) { li.classList.add('is-new'); setTimeout(() => li.classList.remove('is-new'), 1900); }
+    }
+    const name = `“${truncate(t.title, 40)}”`;
+    toast(on ? `Moved ${name} to the backlog${dropDue ? ', without its deadline' : ''}` : `Moved ${name} back to the list`, {
+      label: 'Undo',
+      fn: () => {
+        updateTask(id, was);
+        renderHeader();
+        renderList({ force: true });
+        announce(on ? 'Back on the list' : 'Back in the backlog');
+        const row = rowOf(id);
+        return row && $('.task-main', row);
+      }
+    });
+  }
+  // Focus the row that took this one's place (the next one down, else the one above).
+  function focusNear(order, id) {
+    const i = order.indexOf(id);
+    for (const other of [...order.slice(i + 1), ...order.slice(0, Math.max(0, i)).reverse()]) {
+      const row = rowOf(other);
+      const el = row && $('.task-main', row);
+      if (isShown(el)) { el.focus({ preventScroll: true }); row.scrollIntoView({ block: 'nearest' }); return; }
+    }
+    titleInput.focus({ preventScroll: true });
+  }
+  // A dated backlog task comes back to the list on its day.
+  function returnFromBacklog() {
+    if (view) return false;
+    const today = todayKey();
+    const back = state.tasks.filter(t => t.backlog && t.due && t.due <= today);
+    back.forEach(t => { t.backlog = false; });
+    if (back.length) save();
+    return back.length > 0;
+  }
+
   function deleteTask(id) {
     const t = find(id);
     if (!t) return;
@@ -2235,6 +2396,14 @@ svg { display: block; flex: none; }
       if (btn) btn.focus({ preventScroll: true });
       return;
     }
+    if (action === 'toggle-backlog') {
+      prefs.backlogOpen = !prefs.backlogOpen;
+      savePrefs();
+      renderList({ force: true, animate: false });
+      const btn = $('.backlog-toggle');
+      if (btn) btn.focus({ preventScroll: true });
+      return;
+    }
     if (action === 'clear-done') { clearDone(); return; }
     if (action === 'open' && id) { openCard(id); return; }
     if (id && !li.classList.contains('is-open') && target.closest('.task-row') && !target.closest('a, button, input, textarea, label')) {
@@ -2245,7 +2414,7 @@ svg { display: block; flex: none; }
   list.addEventListener('keydown', e => {
     if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && e.target.matches('.task-main, input[data-action="toggle"]')) {
       const isMain = e.target.matches('.task-main');
-      const all = $$(isMain ? '#list .task-main' : '#list input[data-action="toggle"]');
+      const all = $$(isMain ? '#list .task-main' : '#list input[data-action="toggle"]').filter(isShown);
       const i = all.indexOf(e.target);
       const next = all[i + (e.key === 'ArrowDown' ? 1 : -1)];
       if (next) { e.preventDefault(); next.focus(); next.closest('.task').scrollIntoView({ block: 'nearest' }); }
@@ -2378,6 +2547,7 @@ svg { display: block; flex: none; }
     const k = todayKey();
     if (k === ui.day) return;
     ui.day = k;
+    if (returnFromBacklog() && ui.openRefresh && ui.openRefresh.id === ui.openId) ui.openRefresh.run();
     queueSync();
     renderHeader();
     renderList();
@@ -2564,11 +2734,13 @@ svg { display: block; flex: none; }
       v: 1,
       tz: Intl.DateTimeFormat().resolvedOptions().timeZone || null,
       lang: locale,
-      waiting: state.tasks.filter(t => !t.done && t.waiting).length,
+      waiting: state.tasks.filter(t => !t.done && t.waiting && !inBacklog(t, todayKey())).length,
       // Ongoing tasks without an end date have no place in a dated copy, so they go as a count.
-      ongoing: state.tasks.filter(t => !t.done && !t.waiting && t.ongoing && !t.due).length,
+      ongoing: state.tasks.filter(t => !t.done && !t.waiting && !inBacklog(t, todayKey()) && t.ongoing && !t.due).length,
+      // A dated backlog task goes too, marked b, so the summary has it on the morning it
+      // comes back even if this page hasn't been open since; before that it's left out.
       tasks: state.tasks.filter(t => !t.done && !t.waiting && t.due).sort(byUrgency)
-        .map(t => ({ t: t.title, c: t.client, d: t.due, p: t.priority, ...(t.meeting && t.meeting.time ? { m: t.meeting.time } : {}), ...(t.ongoing ? { o: 1 } : {}) }))
+        .map(t => ({ t: t.title, c: t.client, d: t.due, p: t.priority, ...(t.meeting && t.meeting.time ? { m: t.meeting.time } : {}), ...(t.ongoing ? { o: 1 } : {}), ...(t.backlog ? { b: 1 } : {}) }))
     });
   }
   // Short fingerprint of the copy last sent, so an unchanged list isn't sent again.
@@ -3031,7 +3203,7 @@ svg { display: block; flex: none; }
       have.push({ title: title.toLowerCase(), due: e.d, client: client.toLowerCase() });
       added.push(t);
     }
-    if (added.length || moved.length || changed) save();
+    if (added.length || moved.length || changed) { save(); returnFromBacklog(); }
     writeCal(cal);
     writeFollow(follow);
     renderPhone();
@@ -3040,7 +3212,7 @@ svg { display: block; flex: none; }
     renderHeader();
     renderList();
     const r = ui.openRefresh;
-    if (r && r.id === ui.openId && moved.some(m => m.id === r.id)) r.run();
+    if (r && r.id === ui.openId) r.run(); // moved, or back from the backlog
     calShown.push(...added.map(t => t.id));
     if (!newZone) calMoved.push(...moved);
     showCalendarNews();
@@ -3274,7 +3446,8 @@ svg { display: block; flex: none; }
           d: x.d,
           p: [1, 2, 3].includes(x.p) ? x.p : 2,
           m: typeof x.m === 'string' && HM.test(x.m) ? x.m : null,
-          o: x.o === 1
+          o: x.o === 1,
+          b: x.b === 1
         }))
     };
   }
@@ -3329,6 +3502,7 @@ svg { display: block; flex: none; }
         title: x.t, client: x.c, due: x.d, priority: x.p,
         meeting: x.m ? { time: x.m } : null,
         ongoing: x.o,
+        backlog: x.b,
         createdAt: new Date(i * 1000).toISOString()
       };
     }));
@@ -3644,6 +3818,7 @@ svg { display: block; flex: none; }
   tickClocks();
   if (!startView()) {
     state = load();
+    returnFromBacklog();
     refreshClients();
     renderHeader();
     renderList({ animate: false });
