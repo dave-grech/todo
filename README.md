@@ -8,6 +8,8 @@ A calm, single-page to-do list for client work. Each task has a client, a deadli
 
 Everything lives in one file, `index.html` (plus `sw.js`, a few lines that show notifications on the phone). No build step, no dependencies, no account.
 
+**Updates arrive by themselves.** An open tab checks now and then whether a newer version has been pushed (a minute after opening, every half hour, and when you switch to or away from it). When there is one, it reloads at a moment nothing is lost: while you're in another tab, or after 10 minutes in view without typing or clicking (coming back to the tab counts, so it never reloads as you return). Never while a task is open, something is typed or picked in the add form, an Undo is showing, or the tab has changes it couldn't save; and never offline or while GitHub isn't answering, so the list can't turn into an error page. The client filter, scroll position and the add field's focus come back, and a note says it was updated. The phone view reloads straight away. The check compares the page's scripts and styles, so a change to the HTML alone (with no script or style change) waits for the next real update.
+
 ## Where your tasks are stored
 
 In your browser's local storage for this site only, and nothing about your tasks is in this repository. Use **Back up** in the footer to download a JSON copy, and **Restore** to load one (for example, to move to another browser). With the daily Google Drive backup (below), a copy also goes to your own Google Drive every day by itself. After moving, open the connect link in the new browser: it takes over the phone summary, and the old browser's footer says it moved.

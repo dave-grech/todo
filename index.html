@@ -12,7 +12,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="To-do">
 <link rel="apple-touch-icon" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAAEtUlEQVR4nOzdL28UQRjH8af8EReSI2lCzaUJAtXTra5CF0F1NX0JCMqLaHU1NXgMGnSrMIgiaFKDqKlgwiakubvf3e7M7t4zs9+PIARONL1v5nZn5naebE+2DFjkkQECcUAiDkjEAYk4IBEHJOKARByQiAMScUAiDkjEAYk4IBEHJOKARByQiAMScUAiDkjEAYk4IBEHJOKARByQiAMScUAiDkjEAYk4IBEHJOKARByQiAMScUAiDkjEAYk4IBEHJOKARByQiAMScUAiDkjEAYk4IBEHJOKARByQiAMScUAiDkjEAYk4IBEHJOKARByQiAMScUAiDkhPDL3bnY6O326Gv3y/vAt/nl7cmksb25MtQ19CE+/+ZTHj7OLWYSKPn4+fGXpxfjI52B8v/K8wlmyEgeTqzjwhjp6EMUOVUXHYBxekfVCfJjPqvKZPxNG5mmVUwvhhbhBHtxqVUb3e3OBWtkNNy/CGOLoSV0Y18+EEcXQi9zGjQhztSynD1VQYcbQspYwzZ5OkxNGmcCOaUoa3GXTiaE0o4/zDxKKEiVGHayssvLUjpYxgevjD/GHkaEFiGUcfr80lRo4WXH56ZbFCGa7mNh5i5EgVFuItlucyjDgShTJ2dyKXypyXYcSRIqWMcOPqvAwjjmiJZbjdN/oQccQI06DFl2HEESFxgjyXMow4mhpOGUYcjQyqDHO++zzMPL7ZH9uG/bq5t3UbWhnmc4a0+kLYzBVf+P1+u7pb1+3fAMswhyNHtU4xefF0/t8P9sdr+WbHMMswb3GsXMHq/5s/KWWEn/P92W/Llq84vpy+XPmaPvtILOPoxOlya02O7lbqf5+nesO6Hq5TtnUVUIa5GjnCjUn9ProePxK3dRVQhrmK4/hwc/46dInu+kjcvPP6+KcVIe9JsC4+X0rd1hXB0chxfXO//CEFC7U+ftS5KFb8b9FopITp8xbHj4K3dUVwNHKEOfK96ajRZcd/rYwfZW/riuBrnuPz1z/r6iNx8074ya047qbP4648KtF9DGFbVwR3cYQPl/Du9tnHyqd1LVFwGeZzyb7PPga7qFaH0/0c/fRBGcv53ezTdR+UsZLrnWDd9UEZdXh/SG0XfVBGTRk8wbjdPiijvjweb91WH0Pe1hUhp0cwJK6Xhnc3eqarmC0ajeT0YPzE8SNuVt6GWoZld2pCYh8RBluG5XikRs99FLOtK0KWD8YPi+P9bLgqaVtXhFwP4+lh/Chyi0YjGZ/U1GkflGG5H+PVUR+UUcn+MJ7Wrz+yeFpXP0o4ALDF8WNoE+TLFXI6ZCt9UMaMco4OTeyDMuYVda5sdB+UsVBphw5H9EEZSoEnUjfqgzKWKPO48pp9UMZyxZ5lv7IPylip/PNW5nd/VWdmMdO10lAO49mdjvZ2Rmt8WGWOOKkJUvZrK+gOcUAiDkjEAYk4IBEHJOKARByQiAMScUAiDkjEAYk4IBEHJOKARByQiAMScUAiDkjEAYk4IBEHJOKARByQiAMScUAiDkjEAYk4IBEHJOKARByQiAMScUAiDkjEAYk4IBEHJOKARByQiAMScUAiDkjEAYk4IBEHJOKARByQiAMScUAiDkjEAYk4IP0FAAD//+rwfwcAAAAGSURBVAMAclU/iKaezgwAAAAASUVORK5CYII=">
-<script>
+<script id="app-theme">
   // Set the theme before first paint so there is no flash.
   (function () {
     var t = null;
@@ -26,7 +26,7 @@
   })();
 </script>
 <link rel="icon" id="favicon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23f2c53a'/%3E%3Cpath d='M9.5 16.5l4.5 4.5 8.5-9' fill='none' stroke='%23282110' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-<style>
+<style id="app-style">
 :root {
   color-scheme: light;
   --bg: oklch(0.972 0.006 90);
@@ -990,7 +990,7 @@ svg { display: block; flex: none; }
   <div class="toast" id="toast"></div>
 </div>
 
-<script>
+<script id="app-script">
 (() => {
   'use strict';
 
@@ -1254,13 +1254,16 @@ svg { display: block; flex: none; }
     try { localStorage.setItem(BACKLOG_KEY, JSON.stringify(tasks.filter(t => t.backlog).map(t => [t.id, t.due || null]))); } catch (e) { /* ignore */ }
   }
 
+  let saveFailed = false; // the last save didn't reach storage: this tab holds the only copy
   function save() {
     if (!storageOk || view) return; // the phone view never keeps tasks of its own
     try {
       localStorage.setItem(STORE_KEY, JSON.stringify({ version: 1, tasks: state.tasks }));
+      saveFailed = false;
       writeBacklogIds(state.tasks);
       queueSync();
     } catch (e) {
+      saveFailed = true;
       showNotice("Your last change couldn't be saved because this browser's storage is full or blocked. Download a backup before closing the tab.");
     }
   }
@@ -2238,7 +2241,7 @@ svg { display: block; flex: none; }
     clearTimeout(toastTimer);
     toastEl.classList.remove('is-visible');
     toastAction = null;
-    setTimeout(showCalendarNews, 400); // calendar news that waited for this toast
+    setTimeout(() => { showCalendarNews(); showUpdateNote(); }, 400); // news that waited for this toast
   }
   function runToastAction() {
     if (!toastAction) return;
@@ -3812,6 +3815,120 @@ svg { display: block; flex: none; }
     return true;
   }
 
+  /* ================= Updates ================= */
+  // A new version of this page (pushed to GitHub Pages) reaches an open tab by itself.
+  // A minute after opening, every half hour, and when the tab is shown or hidden (at
+  // most every 5 minutes), the page fetches itself, skipping the browser's 10-minute
+  // cache, and compares its code (the inline scripts and styles, by id) with what's
+  // running. When it differs, the tab reloads at a moment nothing is lost: while it's
+  // hidden, or after 10 minutes in view with no input (coming back to the tab counts
+  // as input, so it never reloads as you return). Never with a card open, anything in
+  // the add form (text, or a client, deadline or priority picked), a toast up (its Undo
+  // would go), a task mid-tick, calendar news waiting to be shown, a calendar check,
+  // Drive backup or Turn off under way, or changes this tab couldn't save to storage.
+  // And only straight after a check that reached the page, so being offline or GitHub
+  // being down never swaps the list for an error page. The phone view reloads at once
+  // unless a toast or notification setup is showing. The client filter, scroll and the
+  // add field's focus come back after the reload, and a note says it was updated.
+  const UPDATE_EVERY = 30 * 60 * 1000;
+  const UPDATE_GAP = 5 * 60 * 1000;
+  const IDLE_RELOAD = 10 * 60 * 1000;
+  const RELOAD_KEY = 'todo.reload.v1'; // sessionStorage: { from, code, at, filter, y, focus }
+  const codeOf = doc => ['app-theme', 'app-style', 'app-script'].map(id => { const el = doc.getElementById(id); return el ? el.textContent : ''; }).join('\u0000');
+  const runningCode = fingerprint(codeOf(document));
+  const update = { checkedAt: 0, okAt: 0, ready: null, busy: false, lastInput: Date.now(), note: false, hidden: document.hidden };
+  const touched = () => { update.lastInput = Date.now(); };
+  ['pointerdown', 'keydown', 'input', 'wheel', 'touchstart'].forEach(type => document.addEventListener(type, touched, { capture: true, passive: true }));
+  window.addEventListener('focus', touched);
+  window.addEventListener('pageshow', touched);
+
+  async function checkForUpdate(force) {
+    if (update.busy || location.protocol === 'file:' || !navigator.onLine) return;
+    if (force !== true && Date.now() - update.checkedAt < UPDATE_GAP) { reloadIfSafe(); return; }
+    update.busy = true;
+    update.checkedAt = Date.now();
+    let ok = false;
+    try {
+      const res = await fetch(location.pathname + location.search, { cache: 'no-cache', credentials: 'same-origin' });
+      if (res.ok) {
+        const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+        // Only a page with this app's code in it counts (not an error or sign-in page).
+        if (doc.getElementById('app-script')) {
+          const code = fingerprint(codeOf(doc));
+          update.ready = code !== runningCode ? code : null;
+          update.okAt = Date.now();
+          ok = true;
+        }
+      }
+    } catch (e) { /* offline or blocked: the next check tries again */ }
+    update.busy = false;
+    if (ok) reloadIfSafe();
+  }
+
+  const draftIsEmpty = () => !titleInput.value.trim() && !draft.due && draft.priority === 2 &&
+    (draft.client || '').trim().toLowerCase() === (ui.filter || '').toLowerCase();
+
+  function reloadIfSafe() {
+    if (!update.ready) return;
+    // Reloaded from this very code a moment ago and still running it (a cache served
+    // the old page): leave it for half an hour rather than reload again and again.
+    let last = null;
+    try { last = JSON.parse(sessionStorage.getItem(RELOAD_KEY) || 'null'); } catch (e) { /* ignore */ }
+    if (last && last.from === runningCode && Date.now() - last.at < 30 * 60 * 1000) return;
+    if (view) {
+      if (push.busy || toastEl.classList.contains('is-visible')) return;
+    } else {
+      if (!document.hidden && Date.now() - update.lastInput < IDLE_RELOAD) return;
+      if (ui.openId || !draftIsEmpty() || toastEl.classList.contains('is-visible') || ui.completing.size ||
+        calShown.length || calMoved.length || calBusy || drive.busy || sync.stopping || !storageOk || saveFailed) return;
+    }
+    if (!navigator.onLine) return;
+    // Only on the word of a check that just reached the page.
+    if (Date.now() - update.okAt > 60 * 1000) {
+      if (Date.now() - update.checkedAt > 60 * 1000) checkForUpdate(true);
+      return;
+    }
+    const record = { from: runningCode, code: update.ready, at: Date.now(), filter: ui.filter, y: window.scrollY, focus: document.activeElement === titleInput };
+    try { sessionStorage.setItem(RELOAD_KEY, JSON.stringify(record)); } catch (e) { return; } // without it the loop guard can't work
+    location.reload();
+  }
+
+  // Just reloaded by reloadIfSafe: put the filter, scroll and focus back, and say it
+  // was updated once the tab is seen (unless a cache served the same code again).
+  function afterUpdate() {
+    let last = null;
+    try { last = JSON.parse(sessionStorage.getItem(RELOAD_KEY) || 'null'); } catch (e) { /* ignore */ }
+    if (!last || !('y' in last)) return;
+    try { sessionStorage.setItem(RELOAD_KEY, JSON.stringify({ from: last.from, at: last.at })); } catch (e) { /* ignore */ }
+    if (Date.now() - last.at > 2 * 60 * 1000) return;
+    if (!view && typeof last.filter === 'string' && state.tasks.some(t => sameClient(t.client, last.filter))) {
+      // As setFilter does, without moving focus or scrolling.
+      ui.filter = last.filter;
+      draft.client = last.filter;
+      composerControls.sync(draft);
+      renderList({ force: true, animate: false });
+    }
+    if (!view && last.focus) titleInput.focus({ preventScroll: true });
+    if (typeof last.y === 'number') requestAnimationFrame(() => window.scrollTo(0, last.y));
+    if (runningCode !== last.from) { update.note = true; showUpdateNote(); }
+  }
+  function showUpdateNote() {
+    if (!update.note || document.hidden || toastEl.classList.contains('is-visible')) return;
+    update.note = false;
+    toast('To-do updated to the latest version');
+  }
+
+  setTimeout(() => checkForUpdate(true), 60 * 1000);
+  setInterval(() => checkForUpdate(), UPDATE_EVERY);
+  setInterval(reloadIfSafe, 60 * 1000); // an update found while you were busy goes once it's safe
+  document.addEventListener('visibilitychange', () => {
+    // Coming back to the tab counts as input: it never reloads in front of you as you return.
+    if (update.hidden && !document.hidden) touched();
+    update.hidden = document.hidden;
+    checkForUpdate();
+    if (!document.hidden) setTimeout(showUpdateNote, 600);
+  });
+
   /* ================= Boot ================= */
   prefs = loadPrefs();
   applyTheme(false);
@@ -3826,6 +3943,7 @@ svg { display: block; flex: none; }
     renderPhone();
     if (!readConnectLink()) pushSync().then(() => { pullCalendar(true); backupToDrive(true); }); // opening the page checks now
   }
+  afterUpdate();
   if (navigator.storage && navigator.storage.persist) {
     navigator.storage.persisted().then(p => { if (!p) navigator.storage.persist(); }).catch(() => {});
   }
