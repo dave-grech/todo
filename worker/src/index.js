@@ -3,7 +3,7 @@
 // The pinned to-do tab sends a copy of its open, dated tasks here whenever they
 // change, and at least once a day while it's open (PUT /tasks). A cron trigger
 // every 15 minutes checks the time where the computer is; at SEND_HOUR it sends
-// the day's list to the phone through ntfy.
+// the day's list to the phone as a Web Push (see webpush.js).
 //
 // If the copy stops being refreshed (browser closed for good, site data cleared,
 // key changed), the Worker sends one "paused" notice after STALE_DAYS and stops.
@@ -22,27 +22,26 @@
 //
 // GET /tasks hands the copy back to the phone's read-only view. It takes its own
 // key, VIEW_KEY; SYNC_KEY can't read the copy back. With the same key the phone
-// view can turn on notifications (PUT /push, DELETE /push): the morning summary then
-// also goes straight to its Home Screen app as a Web Push (see webpush.js), next to
-// ntfy. Each channel is marked sent on its own, so a retry never repeats one that
-// got through. Without NTFY_TOPIC, ntfy is off.
+// view turns notifications on or off (PUT /push, DELETE /push). The morning summary
+// goes only to the Home Screen apps that turned them on: until one has, nothing is
+// sent.
 //
-// Secrets (wrangler secret put): SYNC_KEY, optional NTFY_TOPIC, optional NTFY_TOKEN,
-// optional CALENDAR_ICS (the calendar's secret iCal address), optional VIEW_KEY,
-// optional VAPID_JWK (the Web Push key pair), optional BACKUP_URL and BACKUP_KEY
-// (the Google Drive backup).
-// Vars (wrangler.toml): SEND_HOUR, ALLOWED_ORIGINS, optional APP_URL (tap target),
-// NTFY_SERVER, VAPID_SUBJECT, DEBUG_TEXT ("1" lets POST /test return the summary text;
-// local dev only).
+// Secrets (wrangler secret put): SYNC_KEY; VIEW_KEY and VAPID_JWK (the Web Push key
+// pair) for the phone view and its notifications; optional CALENDAR_ICS (the
+// calendar's secret iCal address); optional BACKUP_URL and BACKUP_KEY (the Google
+// Drive backup).
+// Vars (wrangler.toml): SEND_HOUR, ALLOWED_ORIGINS, VAPID_SUBJECT, DEBUG_TEXT ("1" lets
+// POST /test return the summary text; local dev only).
 
 import { workEvents, CAL_DAYS } from './calendar.js';
 import { backupTarget, saveToDrive } from './drive.js';
-import { cleanSubscription, validKeys, keyTag, addSub, removeSub, vapidFrom, vapidPublic, sendPush, pushAll, pushPayload } from './webpush.js';
+import { cleanSubscription, validKeys, keyTag, addSub, removeSub, loadSubs, vapidFrom, vapidPublic, sendPush, pushAll, pushPayload } from './webpush.js';
 
 const MAX_BODY = 200_000;
 const MAX_BACKUP = 5_000_000; // the whole list, notes included; more than a browser's storage holds
-// ntfy accepts 4096 bytes, but on iPhones it travels inside an Apple push payload
-// that is also capped at 4 KB, so leave room for ntfy's own fields.
+// A push holds at most 3,993 bytes of JSON (see webpush.js), and the title and the
+// JSON around it come on top of the body, so leave room. fit() measures the body
+// as JSON, so a line break or a quote counts for what it costs there.
 const MAX_MESSAGE_BYTES = 3000;
 const CATCH_UP_HOURS = 3; // retry window if a run fails or is skipped
 const STALE_DAYS = 7;
@@ -135,7 +134,8 @@ export default {
         }
       }
       await env.TODO.put('tasks', JSON.stringify({ ...data, at: Date.now() }), { expirationTtl: COPY_TTL_DAYS * DAY_S });
-      return json({ ok: true, hour: sendHour(env) }, 200, headers);
+      // phone: whether the summary has anywhere to go, so the page can say when it doesn't.
+      return json({ ok: true, hour: sendHour(env), phone: await phoneReady(env) }, 200, headers);
     }
 
     if (route === 'GET /backup') {
@@ -171,27 +171,25 @@ export default {
         const owner = await env.TODO.get('owner');
         if (owner && owner !== browser) return json({ error: 'moved' }, 409, headers);
       }
-      // 'sent' stays (it's only a date), so Turn off then Undo can't send twice in a day.
+      // The sent mark stays (it's only a date), so Turn off then Undo can't send twice in a day.
       // 'owner' stays too, so an old browser can't bring the copy back.
       await env.TODO.delete('tasks');
       return new Response(null, { status: 204, headers });
     }
 
-    // POST /test sends today's summary now through every channel, with a test tube
-    // instead of the usual emoji; ?dry=1 doesn't send. Only the title (the counts)
-    // comes back, so the key alone can't read the task list.
+    // POST /test sends today's summary to the phone now, with a test tube instead of
+    // the usual emoji; ?dry=1 doesn't send. Only the title (the counts) comes back,
+    // so the key alone can't read the task list.
     const data = await stored(env);
     if (!data) return json({ error: 'no tasks yet' }, 404, headers);
     const note = { ...summary(data, new Date()), tags: ['test_tube'] };
     const send = searchParams.get('dry') !== '1';
-    let channels = {};
     if (send) {
-      channels = await sendAll(env, note, ['ntfy', 'push']);
-      const used = Object.values(channels).filter(c => c !== 'off');
-      if (!used.length) return json({ ok: false, error: 'no channel set up' }, 502, headers);
-      if (used.every(c => c !== 'sent')) return json({ ok: false, error: used.join('; '), channels }, 502, headers);
+      const result = await deliver(env, note);
+      if (result === 'off') return json({ ok: false, error: 'no phone has notifications on' }, 502, headers);
+      if (result !== 'sent') return json({ ok: false, error: result }, 502, headers);
     }
-    const body = { ok: true, sent: send, title: note.title, syncedAt: new Date(data.at).toISOString(), ...(send ? { channels } : {}) };
+    const body = { ok: true, sent: send, title: note.title, syncedAt: new Date(data.at).toISOString() };
     if (env.DEBUG_TEXT === '1') body.message = note.message;
     return json(body, 200, headers);
   },
@@ -204,9 +202,9 @@ export default {
   }
 };
 
-// Each channel has its own "sent today" mark, so when one fails the next run
-// retries only that one.
-const SENT_KEY = { ntfy: 'sent', push: 'sent:push' };
+// The day the summary last went out. The key keeps the name it had when there was a
+// second channel, so a deploy on a morning that has already sent can't send again.
+const SENT_KEY = 'sent:push';
 
 export async function morning(env, now) {
   const data = await stored(env);
@@ -214,9 +212,8 @@ export async function morning(env, now) {
   const { key, hour } = localParts(now, data.tz);
   const start = sendHour(env);
   if (hour < start || hour >= start + CATCH_UP_HOURS) return 'not time';
-  const due = [];
-  for (const c of await channelsOn(env)) if ((await env.TODO.get(SENT_KEY[c])) !== key) due.push(c);
-  if (!due.length) return 'already sent';
+  if (!(vapidPublic(env) && (await env.TODO.get('push')))) return 'no phone';
+  if ((await env.TODO.get(SENT_KEY)) === key) return 'already sent';
   let note = null;
   let paused = false;
   if (now - data.at > STALE_DAYS * DAY_MS) {
@@ -227,42 +224,38 @@ export async function morning(env, now) {
   } else {
     note = summary(data, now);
   }
-  const results = await sendAll(env, note, due);
-  const failed = [];
-  for (const c of due) {
-    if (results[c] === 'sent' || results[c] === 'off') await env.TODO.put(SENT_KEY[c], key, { expirationTtl: 3 * DAY_S });
-    else failed.push(`${c}: ${results[c]}`);
-  }
-  if (paused && failed.length < due.length) await env.TODO.put('paused', String(data.at), { expirationTtl: (COPY_TTL_DAYS + 1) * DAY_S });
-  if (failed.length) throw new Error(failed.join('; '));
+  const result = await deliver(env, note);
+  // 'off': the phones on record were gone or made under old keys, and are forgotten
+  // now. Nothing is marked, so a phone that turns notifications on again later this
+  // morning still gets the day's summary (or the paused notice).
+  if (result === 'off') return 'no phone';
+  // A failure isn't marked either, so the next run (every 15 minutes) tries again.
+  if (result !== 'sent') throw new Error(result);
+  await env.TODO.put(SENT_KEY, key, { expirationTtl: 3 * DAY_S });
+  if (paused) await env.TODO.put('paused', String(data.at), { expirationTtl: (COPY_TTL_DAYS + 1) * DAY_S });
   return paused ? 'paused notice' : 'sent';
 }
 
-// The channels that can send: ntfy when it has a topic, push when it has a key and a
-// subscribed phone.
-async function channelsOn(env) {
-  const on = [];
-  if (env.NTFY_TOPIC) on.push('ntfy');
-  if (vapidPublic(env) && (await env.TODO.get('push'))) on.push('push');
-  return on;
+// Sends a note to every phone that turned notifications on: 'sent'; 'off' when no
+// usable phone is left (dead ones and ones made under old keys are forgotten);
+// otherwise what went wrong, a push key that can't be used included.
+async function deliver(env, note) {
+  if (!(await vapidFrom(env))) return 'push not set up: check VAPID_JWK and VAPID_SUBJECT';
+  const r = await pushAll(env, pushPayload(note), { topic: 'summary' }, { v: await keyTag(viewKey(env)) });
+  return !r.configured ? 'off'
+    : r.sent ? 'sent'
+    : r.errors.length ? r.errors.join('; ')
+    : 'off'; // every phone had unsubscribed (now forgotten)
 }
 
-// { ntfy: 'sent' | 'off' | error, push: ... } for the channels asked for.
-async function sendAll(env, note, which) {
-  const out = {};
-  await Promise.all(which.map(async c => {
-    if (c === 'ntfy') {
-      if (!env.NTFY_TOPIC) { out.ntfy = 'off'; return; }
-      try { await notify(env, note); out.ntfy = 'sent'; } catch (e) { out.ntfy = String(e && e.message); }
-      return;
-    }
-    const r = await pushAll(env, pushPayload(note), { topic: 'summary' }, { v: await keyTag(viewKey(env)) });
-    out.push = !r.configured ? 'off'
-      : r.sent ? 'sent'
-      : r.errors.length ? r.errors.join('; ')
-      : 'off'; // every phone had unsubscribed (now forgotten)
-  }));
-  return out;
+// Whether a phone has turned notifications on under the current keys (the same test
+// pushAll makes), so the morning summary has somewhere to go.
+async function phoneReady(env) {
+  const vapid = await vapidFrom(env);
+  const view = viewKey(env);
+  if (!vapid || !view) return false;
+  const v = await keyTag(view);
+  return (await loadSubs(env)).some(s => s.v === v && s.k === vapid.publicKey);
 }
 
 function welcomePayload(env) {
@@ -293,9 +286,9 @@ export function pausedNote(data) {
 
 // Laid out for the iPhone lock screen, which shows the bold title and about four
 // body lines before folding. Every task gets exactly one line, so those four lines
-// are four tasks. ntfy shows the tag as an emoji before the title: an orange
-// diamond when anything is overdue, a yellow circle otherwise (the favicon's two
-// states). Priority is never printed; it sets the order.
+// are four tasks. The tag becomes an emoji before the title (see pushPayload): an
+// orange diamond when anything is overdue, a yellow circle otherwise (the favicon's
+// two states). Priority is never printed; it sets the order.
 const LINE = 37;      // characters that fit on one body line at the default text size
 const LINE_WIDE = 33; // for lines with 8+ capitals, which run wider
 const CLIENT_MAX = 16;
@@ -339,8 +332,10 @@ export function summary(data, now) {
 
 // Keep the message under MAX_MESSAGE_BYTES. Lines go from the end (the overdue
 // tail first) and "+N more" takes their place; a header goes with its first item.
+// Sized as it travels: inside the push's JSON, where "\n" and '"' take two bytes.
 const encoder = new TextEncoder();
-const bytes = s => encoder.encode(s).length;
+const bytes = s => encoder.encode(JSON.stringify(s)).length - 2;
+const SEP = bytes('\n'); // the line break between two rows
 function fit(groups, tail) {
   const rows = groups.flatMap(g => g.items.map((x, i) => ({ head: i === 0 ? g.head : '', x, timed: g.timed })));
   const end = tail.length ? `\n${tail.join('\n')}` : '';
@@ -349,7 +344,7 @@ function fit(groups, tail) {
   const lines = i => (rows[i].head ? [rows[i].head, item(rows[i].x, rows[i].timed)] : [item(rows[i].x, rows[i].timed)]);
   for (let i = 0; i < rows.length; i++) {
     const add = lines(i);
-    const addSize = bytes(add.join('\n')) + (out.length ? 1 : 0);
+    const addSize = bytes(add.join('\n')) + (out.length ? SEP : 0);
     const left = rows.length - i - 1;
     // This row must fit along with a "+N more" for whatever comes after it...
     if (size + addSize + (left ? bytes(`\n+${left} more`) : 0) > MAX_MESSAGE_BYTES) {
@@ -359,7 +354,7 @@ function fit(groups, tail) {
       let restSize = size;
       for (let j = i; j < rows.length && restSize <= MAX_MESSAGE_BYTES; j++) {
         const more = lines(j);
-        restSize += bytes(more.join('\n')) + (out.length || rest.length ? 1 : 0);
+        restSize += bytes(more.join('\n')) + (out.length || rest.length ? SEP : 0);
         rest.push(...more);
       }
       if (restSize <= MAX_MESSAGE_BYTES) return [...out, ...rest].join('\n') + end;
@@ -507,29 +502,6 @@ function sendHour(env) {
 }
 
 /* ---------- Requests ---------- */
-
-// Tries up to three times over a few seconds; a brief ntfy hiccup shouldn't cost
-// the morning summary (the cron also retries every 15 minutes for three hours).
-export async function notify(env, { title, message, tags, priority }, waits = [1000, 3000]) {
-  if (!env.NTFY_TOPIC) throw new Error('NTFY_TOPIC is not set');
-  const headers = { 'content-type': 'application/json' };
-  if (env.NTFY_TOKEN) headers.authorization = `Bearer ${env.NTFY_TOKEN}`;
-  const body = JSON.stringify({ topic: env.NTFY_TOPIC, title, message, tags, priority, click: env.APP_URL || undefined });
-  let problem = '';
-  for (let attempt = 0; attempt <= waits.length; attempt++) {
-    if (attempt) await new Promise(r => setTimeout(r, waits[attempt - 1]));
-    try {
-      const res = await fetch((env.NTFY_SERVER || 'https://ntfy.sh').replace(/\/+$/, '') + '/', { method: 'POST', headers, body });
-      if (res.ok) return;
-      problem = `ntfy answered ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`;
-      if (res.status >= 400 && res.status < 500 && res.status !== 429) break; // won't fix itself
-    } catch (e) {
-      problem = `ntfy unreachable: ${e && e.message}`;
-    }
-    console.error(`notify attempt ${attempt + 1} failed: ${problem}`);
-  }
-  throw new Error(problem);
-}
 
 async function authorized(request, secret) {
   const m = /^Bearer (.+)$/.exec(request.headers.get('authorization') || '');

@@ -236,8 +236,8 @@ export async function pushAll(env, payload, opts, bind) {
   };
 }
 
-// The morning summary (or the paused notice) as a push: the title keeps the emoji
-// that ntfy shows from its tag.
+// The morning summary (or the paused notice) as a push: the tag becomes an emoji at
+// the start of the title.
 const EMOJI = { large_orange_diamond: '🔶', yellow_circle: '🟡', pause_button: '⏸️', test_tube: '🧪' };
 export function pushPayload(note) {
   const emoji = (note.tags || []).map(t => EMOJI[t]).filter(Boolean).join('');

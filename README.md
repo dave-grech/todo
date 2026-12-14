@@ -14,22 +14,22 @@ Everything lives in one file, `index.html` (plus `sw.js`, a few lines that show 
 
 In your browser's local storage for this site only, and nothing about your tasks is in this repository. Use **Back up** in the footer to download a JSON copy, and **Restore** to load one (for example, to move to another browser). With the daily Google Drive backup (below), a copy also goes to your own Google Drive every day by itself. After moving, open the connect link in the new browser: it takes over the phone summary, and the old browser's footer says it moved.
 
-The one exception is the optional morning summary below (and the calendar import, which reads your calendar through the same Worker, and the phone view, which reads the Worker's copy back). Once it's connected, a copy of your open tasks that have a deadline (title, client, deadline, priority, whether it's ongoing or in the backlog, and a meeting's start time) is kept on your own Cloudflare Worker, plus a count of tasks waiting on a client and of ongoing tasks with no deadline. Notes, finished tasks and tasks without a deadline stay in the browser, unless you turn on the Google Drive backup (below): that passes the whole list through the Worker on its way to your Drive, without keeping it. The morning notification through ntfy passes through the public ntfy.sh server, which keeps it for about 12 hours; anyone who knows the channel name could read it, so treat that name like a password. The one sent straight to the phone's Home Screen app (see below) is encrypted for that phone; Apple's push service only carries it.
+The one exception is the optional morning summary below (and the calendar import, which reads your calendar through the same Worker, and the phone view, which reads the Worker's copy back). Once it's connected, a copy of your open tasks that have a deadline (title, client, deadline, priority, whether it's ongoing or in the backlog, and a meeting's start time) is kept on your own Cloudflare Worker, plus a count of tasks waiting on a client and of ongoing tasks with no deadline. Notes, finished tasks and tasks without a deadline stay in the browser, unless you turn on the Google Drive backup (below): that passes the whole list through the Worker on its way to your Drive, without keeping it. The morning notification is encrypted for your phone; Apple's push service only carries it.
 
 ## Morning summary on your phone
 
-Every morning at 08:00, wherever the computer is, your phone gets one notification. The title gives the counts ("3 due today · 2 overdue") after a 🔶 when anything is overdue, or a 🟡 when nothing is. Below it, one line per task with its client (meetings from your calendar start with their time, "• 15:30 Creative meeting · Lizard"): today's tasks first, then the overdue ones under "Overdue", each group in the list's own order (higher priority first), then how many tasks are waiting on a client or ongoing ("1 waiting on client · 2 ongoing"; an ongoing task is listed from its last day on, under Overdue after that, until you tick it). Long titles are shortened to fit one line, so the lock screen shows four tasks before you expand it. If nothing is due or overdue, it shows the next deadline and arrives silently. It arrives even when the computer is asleep. Tapping it opens the full list in the ntfy app.
+Every morning at 08:00, wherever the computer is, your phone gets one notification. The title gives the counts ("3 due today · 2 overdue") after a 🔶 when anything is overdue, or a 🟡 when nothing is. Below it, one line per task with its client (meetings from your calendar start with their time, "• 15:30 Creative meeting · Lizard"): today's tasks first, then the overdue ones under "Overdue", each group in the list's own order (higher priority first), then how many tasks are waiting on a client or ongoing ("1 waiting on client · 2 ongoing"; an ongoing task is listed from its last day on, under Overdue after that, until you tick it). Long titles are shortened to fit one line, so the lock screen shows four tasks before you expand it. If nothing is due or overdue, it shows the next deadline and arrives silently. It arrives even when the computer is asleep. Tapping it opens the list on the phone.
 
-How it works: the page sends the copy described above to a small Cloudflare Worker (`worker/`) a couple of seconds after each change, and once a day while it's open. A trigger on the Worker runs every 15 minutes, checks the time in the computer's time zone and, at 08:00, sends the summary through [ntfy](https://ntfy.sh) to a channel with a hard-to-guess name that the phone subscribes to. If a run fails it tries again every 15 minutes until 11:00 (three hours after the send hour), and it never sends twice in a day. If the page stops syncing for over a week (browser closed for good, site data cleared), the Worker sends one "Morning summary paused" notice and goes quiet until the list syncs again; if the footer no longer shows the phone summary, open the connect link again. Its copy deletes itself 30 days after the last sync.
+How it works: the page sends the copy described above to a small Cloudflare Worker (`worker/`) a couple of seconds after each change, and once a day while it's open. A trigger on the Worker runs every 15 minutes, checks the time in the computer's time zone and, at 08:00, sends the summary to the phone's Home Screen app (see [Notifications on the phone](#notifications-on-the-phone)). If a run fails it tries again every 15 minutes until 11:00 (three hours after the send hour), and it never sends twice in a day. If the page stops syncing for over a week (browser closed for good, site data cleared), the Worker sends one "Morning summary paused" notice and goes quiet until the list syncs again; if the footer no longer shows the phone summary, open the connect link again. Its copy deletes itself 30 days after the last sync.
 
-- **Connect:** make the connect link (below), open it once in the browser where the list lives and press **Connect**. The link holds the Worker's address and key after the `#`, which browsers never send to the server. The footer then shows "Phone summary every morning at 08:00". The link stays in the browser's history, so delete it there afterwards and don't keep it in chats or notes.
+- **Connect:** make the connect link (below), open it once in the browser where the list lives and press **Connect**. The link holds the Worker's address and key after the `#`, which browsers never send to the server. The footer then shows "Phone summary every morning at 08:00", or "Turn on notifications on your phone" while no phone has them on (nothing is sent until one does). The link stays in the browser's history, so delete it there afterwards and don't keep it in chats or notes.
 - **Turn off:** **Turn off** in the footer deletes the Worker's copy and stops the notifications (Undo puts it back).
 - **More than one browser:** the browser that opened the connect link last owns the summary. Others can't change or delete its copy; their footer says the summary moved, and Turn off there only removes it from that browser.
-- **Phone:** install ntfy (iOS or Android) and subscribe to the channel name kept in `worker/.secrets.local`.
+- **Phone:** set up the phone view and tap **Turn on** there (see [Your list on your phone](#your-list-on-your-phone)). Until a phone has notifications on, the Worker sends nothing, and the footer says so.
 
 ### Worker setup
 
-Secrets live in `worker/.secrets.local` (`SYNC_KEY` and `NTFY_TOPIC`, any long random strings) and are never committed. With Node installed:
+Secrets live in `worker/.secrets.local` (`SYNC_KEY` and `VIEW_KEY`, two different long random strings, plus `VAPID_JWK` from the phone setup below) and are never committed. With Node installed:
 
 ```bash
 cd worker
@@ -38,15 +38,13 @@ npx wrangler login
 npx wrangler kv namespace create TODO        # paste the id into wrangler.toml
 npx wrangler deploy                          # prints the Worker address
 npx wrangler secret put SYNC_KEY             # from .secrets.local
-npx wrangler secret put NTFY_TOPIC           # from .secrets.local
-npx wrangler secret put VIEW_KEY             # optional, for the phone view below
-npx wrangler secret put VAPID_JWK            # optional, for notifications on the phone view
+npx wrangler secret put VIEW_KEY             # from .secrets.local, for the phone view below
 npm run link -- https://todo-morning.<your-subdomain>.workers.dev
 ```
 
 The last command prints the connect link.
 
-Change the hour with `SEND_HOUR` in `worker/wrangler.toml` and deploy again; the footer picks up the new hour within a day. Send a test notification any time after connecting:
+Change the hour with `SEND_HOUR` in `worker/wrangler.toml` and deploy again; the footer picks up the new hour within a day. Send a test notification any time after connecting, once the phone has notifications on:
 
 ```bash
 curl -X POST https://<worker address>/test -H "authorization: Bearer <SYNC_KEY>"
@@ -54,7 +52,7 @@ curl -X POST https://<worker address>/test -H "authorization: Bearer <SYNC_KEY>"
 
 Add `?dry=1` to check without sending (it answers with the title only). To delete the Worker's copy by hand: `npx wrangler kv key delete tasks --binding TODO --remote`.
 
-`npm test` in `worker/` checks the summary text and timing, the calendar reading, the phone view, notifications and the Drive backup; `npm run dev` runs the Worker locally on port 8787 (secrets for that come from `worker/.dev.vars`, where `DEBUG_TEXT=1` makes `/test` return the full text).
+`npm test` in `worker/` checks the summary text and timing, the calendar reading, the phone view, notifications and the Drive backup; `npm run dev` runs the Worker locally on port 8787 (secrets for that come from `worker/.dev.vars`, where `DEBUG_TEXT=1` makes `/test?dry=1` return the full text; a local Worker has no phone to send to, so a plain `/test` answers "no phone has notifications on").
 
 ## Work events from Google Calendar
 
@@ -111,25 +109,22 @@ Your phone can show the list too, read only. It's the same copy the morning summ
 
 ### Notifications on the phone
 
-Opened from its Home Screen icon, the phone view can get the morning summary itself, as a notification from To-do: tap **Turn on** at the bottom of the list and allow notifications. A first one, "Notifications on", arrives straight away. From then on the Worker sends the same summary there each morning, as well as through ntfy, and tapping it opens the list. It's encrypted for that phone; Apple's push service only passes it on. Days with nothing due or overdue arrive without a sound. **Turn off** in the same place stops it (so does deleting the icon). On an iPhone this only works in the Home Screen app, not in a Safari tab.
+Opened from its Home Screen icon, the phone view can get the morning summary itself, as a notification from To-do: tap **Turn on** at the bottom of the list and allow notifications. A first one, "Notifications on", arrives straight away. From then on the Worker sends the morning summary there, and tapping it opens the list. It's encrypted for that phone; Apple's push service only passes it on. Days with nothing due or overdue arrive without a sound. **Turn off** in the same place stops it (so does deleting the icon). On an iPhone this only works in the Home Screen app, not in a Safari tab.
 
-Each channel is sent on its own: if one fails, the Worker retries only that one, every 15 minutes for three hours. To stop the ntfy one once the phone app has proved itself, delete its secret (`npx wrangler secret delete NTFY_TOPIC`); `POST /test` then reaches the phone app alone.
-
-Setup: add `VIEW_KEY` to `worker/.secrets.local` (another long random string, different from `SYNC_KEY`), then in `worker/`:
+Setup, after the Worker setup above (which stores `VIEW_KEY`), in `worker/`:
 
 ```bash
 npx wrangler deploy                          # if the Worker was deployed before notifications existed
-npx wrangler secret put VIEW_KEY
 npm run vapid >> .secrets.local              # once: the key the Worker signs notifications with
 npx wrangler secret put VAPID_JWK            # paste the value after VAPID_JWK=
-npm run phone -- https://todo-morning.<your-subdomain>.workers.dev --send
+npm run phone --silent -- https://todo-morning.<your-subdomain>.workers.dev | pbcopy
 ```
 
 `VAPID_SUBJECT` in `wrangler.toml` is the address Apple's push service sees as the sender. Without `VAPID_JWK` the phone view simply doesn't offer notifications. A new `VAPID_JWK` means turning notifications on again on the phone.
 
-The last command sends a notification to your phone through ntfy. Tap it to open the list in Safari, then tap Share and **Add to Home Screen**: the icon opens it like an app, named To-do. Without `--send` the command prints the link instead.
+The last command copies the phone link. With Universal Clipboard (same Apple Account, Handoff on), paste it into Safari's address bar on the iPhone (without the `| pbcopy` it's printed instead). Don't send it through a chat or keep it in a note. Then tap Share and **Add to Home Screen**: the icon opens it like an app, named To-do.
 
-The link holds `VIEW_KEY`, which can read the copy and turn notifications on or off for a phone, but never change the list, and stays in the address bar so the Home Screen icon keeps it (an iPhone gives Home Screen apps their own storage, separate from Safari). The notification stays on ntfy.sh for about 12 hours. To cut a phone off, store a new `VIEW_KEY` the same way: the old link stops working, the Worker stops sending that phone notifications, and the phone wipes its copy the next time it opens online. Then send a new link, add it to the Home Screen again and delete the old icon.
+The link holds `VIEW_KEY`, which can read the copy and turn notifications on or off for a phone, but never change the list, and stays in the address bar so the Home Screen icon keeps it (an iPhone gives Home Screen apps their own storage, separate from Safari). To cut a phone off, put a new `VIEW_KEY` in `.secrets.local` and run `npx wrangler secret put VIEW_KEY` in `worker/`: the old link stops working, notifications stop on every phone (they were turned on under the old key, yours too), and the phone wipes its copy the next time it opens online. Then, before the next morning, copy a new link to each phone you keep, add it to the Home Screen, open it from the new icon and tap **Turn on**, and delete the old icon. Until a phone has turned notifications on again, no morning summary arrives (the Mac's footer says so, and `POST /test` answers "no phone has notifications on").
 
 ## Clocks
 

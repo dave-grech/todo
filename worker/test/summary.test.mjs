@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import worker, { summary, clean, localParts, morning, pausedNote } from '../src/index.js';
+import { keyTag, vapidPublic, pushPayload } from '../src/webpush.js';
+import { phone, decrypt, vapidJwk } from './phone.mjs';
 
 // workerd has crypto.subtle.timingSafeEqual; Node doesn't.
 if (!crypto.subtle.timingSafeEqual) {
@@ -93,7 +95,8 @@ assert.deepEqual(localParts(new Date(Date.UTC(2026, 10, 26, 23, 30)), 'Europe/Ma
 assert.equal(localParts(new Date(Date.UTC(2026, 6, 1, 6)), 'Europe/Malta').hour, 8);
 
 // Long lists are cut under the limit with a count of what's left.
-const bytes = t => new TextEncoder().encode(t).length;
+// Measured as the push carries it: inside JSON, where line breaks and quotes cost two bytes.
+const bytes = t => new TextEncoder().encode(JSON.stringify(t)).length - 2;
 const many = clean({ ...base, tasks: Array.from({ length: 200 }, (_, i) => ({ t: `Task number ${i} with a fairly long title here`, c: 'Client', d: '2026-11-27', p: 2 })) });
 s = summary(many, fri8);
 assert.ok(bytes(s.message) <= 3000);
@@ -113,16 +116,31 @@ assert.equal(Number(/\n\+(\d+) more\n/.exec(s.message)[1]) + s.message.split('\n
 s = summary(clean({ ...base, waiting: 0, tasks: Array.from({ length: 300 }, (_, i) => ({ t: `🎄🎁 ${i} ✨✨✨✨✨✨✨✨✨✨✨✨✨✨✨✨`, c: '日本語のクライアント', d: '2026-11-26', p: 2 })) }), fri8);
 assert.ok(bytes(s.message) <= 3000, bytes(s.message));
 assert.match(s.message, /\n\+\d+ more$/);
-// A body that fits isn't cut, even when the last line is tiny.
+// A body that fits isn't cut, even when the last line is tiny: sized so the bodies run
+// up to exactly the limit (the last two only fit because nothing follows them).
 {
-  const tasks = Array.from({ length: 332 }, (_, i) => ({ t: `T${String(i).padStart(3, '0')}`, c: '', d: '2026-11-27', p: 2 }));
+  const tasks = Array.from({ length: 299 }, (_, i) => ({ t: `T${String(i).padStart(3, '0')}`, c: '', d: '2026-11-27', p: 2 }));
   tasks.push({ t: 'A', c: '', d: '2026-11-27', p: 1 });
+  let checked = 0;
   for (let pad = 0; pad < 12; pad++) {
     tasks[0].t = 'T000' + 'x'.repeat(pad);
     const full = tasks.map(x => `• ${x.t}`).join('\n');
     if (bytes(full) > 3000) break;
     assert.equal(summary(clean({ ...base, waiting: 0, tasks }), fri8).message, full);
+    checked = bytes(full);
   }
+  assert.equal(checked, 3000);
+}
+// Characters JSON escapes (quotes, backslashes, control characters) count at their
+// escaped size, so the push stays inside what one push can carry.
+for (const fill of ['"', '\\', '\u0001']) {
+  const tasks = Array.from({ length: 300 }, (_, i) => ({ t: `C${i} ${fill.repeat(30)}`, c: '', d: '2026-11-27', p: 2 }));
+  s = summary(clean({ ...base, waiting: 0, tasks }), fri8);
+  assert.ok(bytes(s.message) <= 3000, JSON.stringify(fill));
+  assert.ok(new TextEncoder().encode(JSON.stringify(pushPayload(s))).length <= 4096 - 86 - 16 - 1, JSON.stringify(fill));
+  const more = /\n\+(\d+) more$/.exec(s.message);
+  assert.ok(more, JSON.stringify(fill));
+  assert.equal(Number(more[1]) + s.message.split('\n').filter(l => l.startsWith('• ')).length, 300);
 }
 // 2000 tasks with 2000 different clients stay well inside the cron's CPU budget.
 const big = clean({ ...base, tasks: Array.from({ length: 2000 }, (_, i) => ({ t: `Follow up on item ${i} with the client before Friday`, c: `Client ${i}`, d: '2026-11-20', p: 1 + (i % 3) })) });
@@ -140,37 +158,40 @@ const c = clean({ tz: 'Mars/Base', lang: 'zz-!!', waiting: -3, tasks: [{ t: '  a
 assert.deepEqual(c, { v: 1, tz: 'Europe/Malta', lang: 'en-GB', waiting: 0, ongoing: 0, tasks: [{ t: 'a b', c: '', d: '2026-11-27', p: 2 }] });
 assert.equal(clean({ tasks: 'nope' }), null);
 
-// Scheduling: sends once inside the 08:00-10:59 window, never twice a day.
+// Scheduling: sends once inside the 08:00-10:59 window, never twice a day. The
+// summary goes to a phone that turned notifications on; `sent` holds what it opened.
 const kv = new Map([['tasks', JSON.stringify({ ...data, at: Date.UTC(2026, 10, 27, 6) })]]);
 const sent = [];
 const env = {
-  SEND_HOUR: '8', NTFY_TOPIC: 'x',
+  SEND_HOUR: '8', VIEW_KEY: 'v'.repeat(32), VAPID_JWK: await vapidJwk(), VAPID_SUBJECT: 'https://dave-grech.github.io/todo/',
   TODO: { get: async k => kv.get(k) ?? null, put: async (k, v) => { kv.set(k, v); }, delete: async k => { kv.delete(k); } },
   SYNC_KEY: 'k'.repeat(32), ALLOWED_ORIGINS: 'https://dave-grech.github.io'
 };
+const ph = await phone();
+kv.set('push', JSON.stringify([{ ...ph.sub, v: await keyTag(env.VIEW_KEY), k: vapidPublic(env) }]));
 const call = (method, path, body) => worker.fetch(new Request(`https://w.example${path}`, {
   method, body, headers: { authorization: `Bearer ${env.SYNC_KEY}`, 'content-type': 'application/json' }
 }), env);
-globalThis.fetch = async (url, init) => { sent.push(JSON.parse(init.body)); return { ok: true, status: 200 }; };
+const delivers = async (url, init) => { sent.push(JSON.parse(await decrypt(init.body, ph))); return new Response(null, { status: 201 }); };
+globalThis.fetch = delivers;
 assert.equal(await morning(env, new Date(Date.UTC(2026, 10, 27, 6))), 'not time');   // 07:00 Malta
 assert.equal(await morning(env, fri8), 'sent');                                      // 08:00
 assert.equal(await morning(env, new Date(Date.UTC(2026, 10, 27, 8))), 'already sent');
 assert.equal(await morning(env, new Date(Date.UTC(2026, 10, 27, 10))), 'not time');  // 11:00
 assert.equal(await morning(env, new Date(Date.UTC(2026, 10, 28, 9))), 'sent');       // Sat 10:00 catch-up
 assert.equal(sent.length, 2);
-assert.equal(sent[0].topic, 'x');
-assert.deepEqual([sent[0].title, sent[0].tags, sent[0].priority], ['2 due today · 2 overdue', ['large_orange_diamond'], 3]);
-// A failed send isn't marked as sent, so the next hour retries.
-globalThis.fetch = async () => ({ ok: false, status: 500, text: async () => 'down' });
-await assert.rejects(morning(env, new Date(Date.UTC(2026, 10, 29, 7))));
-assert.equal(kv.get('sent'), '2026-11-28');
-globalThis.fetch = async (url, init) => { sent.push(JSON.parse(init.body)); return { ok: true, status: 200 }; };
+assert.deepEqual([sent[0].title, sent[0].quiet], ['🔶 2 due today · 2 overdue', false]);
+// A failed send isn't marked as sent, so the next run retries.
+globalThis.fetch = async () => new Response('down', { status: 500 });
+await assert.rejects(morning(env, new Date(Date.UTC(2026, 10, 29, 7))), /push service answered 500: down/);
+assert.equal(kv.get('sent:push'), '2026-11-28');
+globalThis.fetch = delivers;
 
 // Turn off then Undo after the morning send: no second summary that day.
 sent.length = 0;
 const realNow = Date.now;
 Date.now = () => Date.UTC(2026, 10, 30, 7, 5);
-kv.delete('sent');
+kv.delete('sent:push');
 assert.equal((await call('PUT', '/tasks', JSON.stringify(base))).status, 200);
 assert.equal(await morning(env, new Date(Date.UTC(2026, 10, 30, 7))), 'sent');      // Mon 08:00
 assert.equal((await call('DELETE', '/tasks')).status, 204);
@@ -188,13 +209,13 @@ assert.match(r.message, /\n\n2 waiting on client$/);
 // A real /test send looks like the morning one, with a test tube instead of the usual emoji.
 sent.length = 0;
 assert.equal((await call('POST', '/test')).status, 200);
-assert.deepEqual([sent[0].title, sent[0].tags], [r.title, ['test_tube']]);
+assert.equal(sent[0].title, `🧪 ${r.title}`);
 delete env.DEBUG_TEXT;
 
 // Half-hour time zones get the summary at 08:00 local, not 08:30 (cron runs every 15 minutes).
 sent.length = 0;
 kv.set('tasks', JSON.stringify({ ...clean({ ...base, tz: 'Asia/Kolkata' }), at: Date.UTC(2026, 10, 30, 0) }));
-kv.delete('sent');
+kv.delete('sent:push');
 assert.equal(await morning(env, new Date(Date.UTC(2026, 10, 30, 2, 15))), 'not time'); // 07:45 IST
 assert.equal(await morning(env, new Date(Date.UTC(2026, 10, 30, 2, 30))), 'sent');     // 08:00 IST
 
@@ -202,13 +223,13 @@ assert.equal(await morning(env, new Date(Date.UTC(2026, 10, 30, 2, 30))), 'sent'
 sent.length = 0;
 const lastSync = Date.UTC(2026, 10, 20, 9);
 kv.set('tasks', JSON.stringify({ ...data, at: lastSync }));
-kv.delete('sent');
+kv.delete('sent:push');
 assert.equal(await morning(env, new Date(Date.UTC(2026, 10, 27, 7))), 'sent');          // 7 days: still fine
-kv.delete('sent');
+kv.delete('sent:push');
 assert.equal(await morning(env, new Date(Date.UTC(2026, 10, 28, 7))), 'paused notice'); // 8 days
-assert.equal(sent[1].title, 'Morning summary paused');
-assert.equal(sent[1].message, 'Your list last synced Fri 20 Nov.\nOpen the list on your computer.\nNo phone summary in its footer?\nOpen your connect link again.');
-assert.deepEqual([sent[1].tags, sent[1].priority], [['pause_button'], 3]);
+assert.equal(sent[1].title, '⏸️ Morning summary paused');
+assert.equal(sent[1].body, 'Your list last synced Fri 20 Nov.\nOpen the list on your computer.\nNo phone summary in its footer?\nOpen your connect link again.');
+assert.equal(sent[1].quiet, false);
 // Every paused line fits one phone line in any locale, with no double period.
 for (const lang of ['en-US', 'en-GB', 'pt-BR', 'de-DE', 'fr-FR', 'lv-LV', 'fa-IR', 'ar']) {
   for (let day = 0; day < 365; day += 5) {
@@ -225,28 +246,13 @@ assert.equal((await call('PUT', '/tasks', JSON.stringify(base))).status, 200);
 assert.equal(await morning(env, new Date(Date.UTC(2026, 10, 30, 7))), 'sent');
 assert.equal(sent.length, 3);
 Date.now = realNow;
-// notify retries a brief ntfy failure, gives up on a permanent one, and /test reports it.
+// /test says what went wrong when the phone can't be reached.
 {
-  const { notify } = await import('../src/index.js');
-  const origErr = console.error; console.error = () => {};
-  let calls = 0;
-  globalThis.fetch = async () => (++calls < 3 ? { ok: false, status: 503, text: async () => 'busy' } : { ok: true, status: 200 });
-  await notify(env, { title: 't', message: 'm' }, [1, 1]);
-  assert.equal(calls, 3);
-  calls = 0;
-  globalThis.fetch = async () => { calls++; return { ok: false, status: 400, text: async () => 'bad topic' }; };
-  await assert.rejects(notify(env, { title: 't', message: 'm' }, [1, 1]), /ntfy answered 400: bad topic/);
-  assert.equal(calls, 1);
-  calls = 0;
-  globalThis.fetch = async () => { calls++; throw new Error('network down'); };
-  await assert.rejects(notify(env, { title: 't', message: 'm' }, [1, 1]), /ntfy unreachable: network down/);
-  assert.equal(calls, 3);
-  globalThis.fetch = async () => ({ ok: false, status: 400, text: async () => 'nope' });
+  globalThis.fetch = async () => new Response('bad', { status: 400 });
   const res = await call('POST', '/test');
   assert.equal(res.status, 502);
-  assert.match((await res.json()).error, /ntfy answered 400/);
-  console.error = origErr;
-  globalThis.fetch = async (url, init) => { sent.push(JSON.parse(init.body)); return { ok: true, status: 200 }; };
+  assert.match((await res.json()).error, /push service answered 400: bad/);
+  globalThis.fetch = delivers;
 }
 
 // Ownership: the browser that connected last owns the copy.

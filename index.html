@@ -2859,9 +2859,10 @@ svg { display: block; flex: none; }
     const today = todayKey();
     // An unchanged list is skipped, except for one check-in a day: that keeps the
     // Worker's copy fresh (it pauses a copy nobody refreshes) and picks up a new
-    // send hour. A rejected key, or a summary moved to another browser, won't fix
-    // itself; that waits for a connect link.
-    if (force !== true && (s.error === 'key' || s.error === 'moved' || (s.fp === fp && !s.error && s.checkedOn === today))) { renderPhone(); return s; }
+    // send hour. While no phone has notifications on, it checks each time the page
+    // comes back into view, so the footer notices when one does. A rejected key, or a
+    // summary moved to another browser, won't fix itself; that waits for a connect link.
+    if (force !== true && (s.error === 'key' || s.error === 'moved' || (s.fp === fp && !s.error && s.checkedOn === today && s.phone !== false))) { renderPhone(); return s; }
     let status = 0;
     let info = null;
     sync.busy = fetch(`${s.url}/tasks`, syncInit(s, { body }, force === true))
@@ -2870,7 +2871,7 @@ svg { display: block; flex: none; }
     await sync.busy;
     sync.busy = null;
     if (info) {
-      patchSync(s.key, { fp, hour: Number.isInteger(info.hour) ? info.hour : s.hour, error: null, checkedOn: today });
+      patchSync(s.key, { fp, hour: Number.isInteger(info.hour) ? info.hour : s.hour, phone: typeof info.phone === 'boolean' ? info.phone : null, error: null, checkedOn: today });
       sync.retry = 0;
     } else {
       const rejected = status === 401 || status === 403 || status === 409;
@@ -2895,7 +2896,9 @@ svg { display: block; flex: none; }
     updateSavedLabel(); // the Drive backup shows there, and needs the connection
     phoneRow.hidden = !s;
     if (!s) return;
-    const at = Number.isInteger(s.hour) ? `Phone summary every morning at ${hourLabel(s.hour)}` : 'Phone summary on';
+    // phone: false when the Worker has no phone to send to (null: an older Worker that doesn't say).
+    const at = s.phone === false ? 'Phone summary on · Turn on notifications on your phone'
+      : Number.isInteger(s.hour) ? `Phone summary every morning at ${hourLabel(s.hour)}` : 'Phone summary on';
     const cal = readCal().state;
     const calText = cal === 'ok' ? ' · Calendar import on' : cal === 'error' ? ' · Calendar link not working' : '';
     phoneLabel.textContent = s.error === 'key' ? 'Phone summary: connect link not accepted'
@@ -3033,6 +3036,7 @@ svg { display: block; flex: none; }
           if (s.error === 'key') toast("That connect link wasn't accepted. It may be an old one.");
           else if (s.error && !navigator.onLine) toast('Phone summary on. It will sync when this computer is back online.');
           else if (s.error) toast(`Couldn't reach ${host}. Check the Worker address in the connect link.`);
+          else if (s.phone === false) toast('Phone summary on. Turn on notifications in the list on your phone to get it.');
           else if (Number.isInteger(s.hour)) toast(`Phone summary on. Your day's tasks arrive at ${hourLabel(s.hour)}.`);
           else toast('Phone summary on.');
           if (!s.error) setTimeout(() => { pullCalendar(true); backupToDrive(true); }, 4000); // after the toast has been read

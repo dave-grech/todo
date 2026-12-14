@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import worker, { morning } from '../src/index.js';
+import worker, { morning, summary } from '../src/index.js';
 import { encrypt, cleanSubscription, vapidFrom, vapidHeader, vapidPublic, keyTag, pushPayload, toB64u, fromB64u } from '../src/webpush.js';
+import { phone, decrypt, vapidJwk } from './phone.mjs';
 
 // workerd has crypto.subtle.timingSafeEqual; Node doesn't.
 if (!crypto.subtle.timingSafeEqual) {
@@ -10,45 +11,7 @@ const te = new TextEncoder();
 const td = new TextDecoder();
 const subtle = crypto.subtle;
 
-// A phone: its ECDH key pair and auth secret, as PushManager.subscribe() makes them.
-async function phone(endpoint = 'https://web.push.apple.com/QGuL8b-test-device-token') {
-  const pair = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
-  const raw = new Uint8Array(await subtle.exportKey('raw', pair.publicKey));
-  const auth = crypto.getRandomValues(new Uint8Array(16));
-  return { pair, raw, auth, sub: { endpoint, keys: { p256dh: toB64u(raw), auth: toB64u(auth) } } };
-}
-async function hkdf(salt, ikm, info, n) {
-  const k = await subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
-  return new Uint8Array(await subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info }, k, n * 8));
-}
-const cat = (...p) => { const o = new Uint8Array(p.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of p) { o.set(x, i); i += x.length; } return o; };
-// The phone's side of RFC 8291: read the header, derive the keys, open the record.
-async function decrypt(body, ph) {
-  body = new Uint8Array(body);
-  const salt = body.slice(0, 16);
-  const rs = new DataView(body.buffer, body.byteOffset).getUint32(16);
-  const idlen = body[20];
-  const asPublic = body.slice(21, 21 + idlen);
-  const sealed = body.slice(21 + idlen);
-  assert.equal(idlen, 65);
-  assert.ok(sealed.length <= rs, 'one record');
-  const asKey = await subtle.importKey('raw', asPublic, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
-  const shared = new Uint8Array(await subtle.deriveBits({ name: 'ECDH', public: asKey }, ph.pair.privateKey, 256));
-  const ikm = await hkdf(ph.auth, shared, cat(te.encode('WebPush: info\0'), ph.raw, asPublic), 32);
-  const cek = await hkdf(salt, ikm, te.encode('Content-Encoding: aes128gcm\0'), 16);
-  const nonce = await hkdf(salt, ikm, te.encode('Content-Encoding: nonce\0'), 12);
-  const key = await subtle.importKey('raw', cek, 'AES-GCM', false, ['decrypt']);
-  const plain = new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv: nonce }, key, sealed));
-  let end = plain.length - 1;
-  while (end > 0 && plain[end] === 0) end--;
-  assert.equal(plain[end], 2, 'last-record delimiter');
-  return td.decode(plain.slice(0, end));
-}
-
-// The Worker's VAPID key pair.
-const vapidPair = await subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
-const jwk = await subtle.exportKey('jwk', vapidPair.privateKey);
-const VAPID_JWK = JSON.stringify({ kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y, d: jwk.d });
+const VAPID_JWK = await vapidJwk();
 const SUBJECT = 'https://dave-grech.github.io/todo/';
 
 // 1. Encryption: what the Worker seals, the phone opens; fresh salt and key each time.
@@ -108,7 +71,7 @@ const SUBJECT = 'https://dave-grech.github.io/todo/';
   assert.equal(cleanSubscription(null), null);
 }
 
-// 4. The payload keeps ntfy's emoji in the title and marks quiet days.
+// 4. The payload puts the tag's emoji at the start of the title and marks quiet days.
 {
   assert.deepEqual(pushPayload({ title: '2 due today · 1 overdue', message: 'a\nb', tags: ['large_orange_diamond'], priority: 3 }),
     { title: '🔶 2 due today · 1 overdue', body: 'a\nb', tag: 'summary', quiet: false });
@@ -116,13 +79,13 @@ const SUBJECT = 'https://dave-grech.github.io/todo/';
   assert.equal(pushPayload({ title: 'Morning summary paused', message: 'x', tags: ['pause_button'], priority: 3 }).title, '⏸️ Morning summary paused');
 }
 
-// 5. Routes and the morning run, against a fake KV and fake ntfy and push services.
+// 5. Routes and the morning run, against a fake KV and a fake push service.
 const SYNC = 's'.repeat(32);
 const VIEW = 'v'.repeat(32);
 const ORIGIN = 'https://dave-grech.github.io';
 const kv = new Map();
 const baseEnv = {
-  SYNC_KEY: SYNC, VIEW_KEY: VIEW, NTFY_TOPIC: 'topic', VAPID_JWK, VAPID_SUBJECT: SUBJECT, ALLOWED_ORIGINS: ORIGIN, SEND_HOUR: '8',
+  SYNC_KEY: SYNC, VIEW_KEY: VIEW, VAPID_JWK, VAPID_SUBJECT: SUBJECT, ALLOWED_ORIGINS: ORIGIN, SEND_HOUR: '8',
   TODO: { get: async k => kv.get(k) ?? null, put: async (k, v) => { kv.set(k, v); }, delete: async k => { kv.delete(k); } }
 };
 let env = baseEnv;
@@ -132,16 +95,10 @@ const call = (method, path, key, body) => worker.fetch(new Request(`https://w.ex
   method, body, headers: { authorization: `Bearer ${key}`, origin: ORIGIN, 'content-type': 'application/json' }
 }), env);
 
-const ntfySent = [];
 const pushSent = [];
 let pushStatus = 201;
-let ntfyStatus = 200;
 globalThis.fetch = async (url, init) => {
   const u = String(url);
-  if (u.startsWith('https://ntfy.sh')) {
-    ntfySent.push(JSON.parse(init.body));
-    return new Response(ntfyStatus === 200 ? '{}' : 'down', { status: ntfyStatus });
-  }
   if (pushStatus === 'throw') throw new Error('connection reset');
   pushSent.push({ url: u, headers: init.headers, body: init.body });
   return new Response(pushStatus === 201 ? null : 'nope', { status: typeof pushStatus === 'number' ? pushStatus : 500 });
@@ -234,64 +191,110 @@ assert.ok(!five.some(s => s.endpoint === ph.sub.endpoint), 'oldest dropped');
 // Back to the one phone for the morning tests.
 kv.set('push', JSON.stringify([await bound(ph.sub)]));
 
-// Morning, both channels: each gets the summary once; the push opens to the same text.
-ntfySent.length = 0;
+// PUT /tasks tells the page whether a phone can get the summary.
+const phoneFlag = async () => (await (await call('PUT', '/tasks', SYNC, JSON.stringify(tasks))).json()).phone;
+assert.equal(await phoneFlag(), true);
+env = { ...baseEnv, VIEW_KEY: 'n'.repeat(32) };
+assert.equal(await phoneFlag(), false, 'made under the old phone key');
+env = { ...baseEnv, VAPID_SUBJECT: undefined };
+assert.equal(await phoneFlag(), false, 'push key unusable');
+env = { ...baseEnv, VAPID_JWK: undefined };
+assert.equal(await phoneFlag(), false, 'push not set up');
+env = baseEnv;
+{
+  const keep = kv.get('push');
+  kv.delete('push');
+  assert.equal(await phoneFlag(), false, 'no phone');
+  kv.set('push', keep);
+}
+assert.equal(JSON.parse(kv.get('push')).length, 1, 'asking changes nothing');
+
+// Morning: the phone gets the summary once, the same text the summary makes.
 pushSent.length = 0;
 assert.equal(await morning(env, Malta(2026, 11, 30, 7)), 'not time');
 assert.equal(await morning(env, Malta(2026, 11, 30, 8)), 'sent');
-assert.equal(ntfySent.length, 1);
 assert.equal(pushSent.length, 1);
 const p = JSON.parse(await decrypt(pushSent[0].body, ph));
-assert.equal(p.title, `🔶 ${ntfySent[0].title}`);
-assert.equal(p.body, ntfySent[0].message);
+const expected = summary(JSON.parse(kv.get('tasks')), Malta(2026, 11, 30, 8));
+assert.equal(p.title, `🔶 ${expected.title}`);
+assert.equal(p.title, '🔶 1 due today · 1 overdue');
+assert.equal(p.body, expected.message);
 assert.equal(p.tag, 'summary');
 assert.equal(p.quiet, false);
 assert.equal(pushSent[0].headers.Urgency, 'high');
 assert.equal(pushSent[0].headers.Topic, 'summary');
-assert.equal(kv.get('sent'), '2026-11-30');
 assert.equal(kv.get('sent:push'), '2026-11-30');
 assert.equal(await morning(env, Malta(2026, 11, 30, 9)), 'already sent');
-assert.equal(ntfySent.length + pushSent.length, 2);
+assert.equal(pushSent.length, 1);
 
-// Push fails, ntfy works: the next run retries only the push.
-kv.delete('sent'); kv.delete('sent:push');
+// The push service fails: nothing is marked, and the next run sends it.
+kv.delete('sent:push');
 Date.now = () => Malta(2026, 12, 1, 7).getTime();
 await call('PUT', '/tasks', SYNC, JSON.stringify(tasks));
-ntfySent.length = 0; pushSent.length = 0;
+pushSent.length = 0;
 pushStatus = 500;
-await assert.rejects(morning(env, Malta(2026, 12, 1, 8)), /push: push service answered 500/);
-assert.equal(kv.get('sent'), '2026-12-01');
+await assert.rejects(morning(env, Malta(2026, 12, 1, 8)), /push service answered 500/);
+assert.notEqual(kv.get('sent:push'), '2026-12-01');
+pushStatus = 'throw';
+await assert.rejects(morning(env, Malta(2026, 12, 1, 8)), /push service unreachable: connection reset/);
 assert.notEqual(kv.get('sent:push'), '2026-12-01');
 pushStatus = 201;
 assert.equal(await morning(env, Malta(2026, 12, 1, 8)), 'sent');
-assert.equal(ntfySent.length, 1, 'ntfy not sent twice');
 assert.equal(pushSent.length, 2);
 assert.equal(kv.get('sent:push'), '2026-12-01');
+assert.equal(await morning(env, Malta(2026, 12, 1, 9)), 'already sent');
+assert.equal(pushSent.length, 2);
 
-// A phone that's gone (app deleted): forgotten, and the day counts as done.
+// A phone that's gone (app deleted): forgotten, and nothing is marked, so a phone
+// that turns notifications on again later that morning still gets the summary.
 Date.now = () => Malta(2026, 12, 2, 7).getTime();
 await call('PUT', '/tasks', SYNC, JSON.stringify(tasks));
 pushStatus = 410;
-assert.equal(await morning(env, Malta(2026, 12, 2, 8)), 'sent');
+pushSent.length = 0;
+assert.equal(await morning(env, Malta(2026, 12, 2, 8)), 'no phone');
 assert.equal(kv.get('push'), undefined);
+assert.notEqual(kv.get('sent:push'), '2026-12-02');
+assert.equal(await morning(env, Malta(2026, 12, 2, 8)), 'no phone');
+assert.equal(pushSent.length, 1, 'nothing stored: no request at all');
+pushStatus = 201;
+assert.equal((await call('PUT', '/push?welcome=0', VIEW, JSON.stringify(ph.sub))).status, 200);
+assert.equal(await morning(env, Malta(2026, 12, 2, 9)), 'sent');
+assert.equal(pushSent.length, 2);
 assert.equal(kv.get('sent:push'), '2026-12-02');
-// With no phone left, the push channel isn't used at all.
-ntfySent.length = 0; pushSent.length = 0;
+// With no phone left, nothing is sent and nothing is marked.
+kv.delete('push');
+pushSent.length = 0;
 Date.now = () => Malta(2026, 12, 3, 7).getTime();
 await call('PUT', '/tasks', SYNC, JSON.stringify(tasks));
-pushStatus = 201;
-assert.equal(await morning(env, Malta(2026, 12, 3, 8)), 'sent');
+assert.equal(await morning(env, Malta(2026, 12, 3, 8)), 'no phone');
 assert.equal(pushSent.length, 0);
-assert.equal(ntfySent.length, 1);
-
-// Push only (ntfy off): a quiet day is a silent notification (urgency stays high).
+assert.notEqual(kv.get('sent:push'), '2026-12-03');
+// No VAPID key: the same, quietly.
+env = { ...baseEnv, VAPID_JWK: undefined };
 kv.set('push', JSON.stringify([await bound(ph.sub)]));
-env = { ...baseEnv, NTFY_TOPIC: undefined };
+assert.equal(await morning(env, Malta(2026, 12, 3, 8)), 'no phone');
+assert.equal(pushSent.length, 0);
+// A key that can't sign (no subject): an error, so it's logged and retried, and the
+// phone stays; /test names the setting.
+env = { ...baseEnv, VAPID_SUBJECT: undefined };
+await assert.rejects(morning(env, Malta(2026, 12, 3, 8)), /^Error: push not set up: check VAPID_JWK and VAPID_SUBJECT$/);
+assert.equal(pushSent.length, 0);
+assert.notEqual(kv.get('sent:push'), '2026-12-03');
+assert.equal(JSON.parse(kv.get('push')).length, 1);
+r = await call('POST', '/test', SYNC);
+assert.equal(r.status, 502);
+assert.equal((await r.json()).error, 'push not set up: check VAPID_JWK and VAPID_SUBJECT');
+env = baseEnv;
+// Put right later that morning: the day's summary still goes.
+assert.equal(await morning(env, Malta(2026, 12, 3, 9)), 'sent');
+assert.equal(pushSent.length, 1);
+
+// A quiet day is a silent notification (urgency stays high).
+kv.set('push', JSON.stringify([await bound(ph.sub)]));
 Date.now = () => Malta(2026, 12, 4, 7).getTime();
 await call('PUT', '/tasks', SYNC, JSON.stringify({ ...tasks, tasks: [{ t: 'Quarterly report', c: '', d: '2026-12-20', p: 2 }] }));
-ntfySent.length = 0; pushSent.length = 0;
+pushSent.length = 0;
 assert.equal(await morning(env, Malta(2026, 12, 4, 8)), 'sent');
-assert.equal(ntfySent.length, 0);
 assert.equal(pushSent.length, 1);
 assert.equal(pushSent[0].headers.Urgency, 'high');
 assert.equal(JSON.parse(await decrypt(pushSent[0].body, ph)).quiet, true);
@@ -303,16 +306,30 @@ pushSent.length = 0;
 assert.equal(await morning(env, Malta(2026, 12, 12, 8)), 'paused notice');
 assert.equal(JSON.parse(await decrypt(pushSent[0].body, ph)).title, '⏸️ Morning summary paused');
 assert.equal(await morning(env, Malta(2026, 12, 13, 8)), 'paused');
+// A stale copy whose only phone has gone: the notice isn't marked as given, so it
+// reaches the phone once notifications are back on.
+kv.delete('paused');
+kv.delete('sent:push');
+kv.set('push', JSON.stringify([await bound(ph.sub)]));
+pushStatus = 410;
+pushSent.length = 0;
+assert.equal(await morning(env, Malta(2026, 12, 14, 8)), 'no phone');
+assert.equal(kv.get('paused'), undefined);
+pushStatus = 201;
+assert.equal((await call('PUT', '/push?welcome=0', VIEW, JSON.stringify(ph.sub))).status, 200);
+assert.equal(await morning(env, Malta(2026, 12, 15, 8)), 'paused notice');
+assert.equal(JSON.parse(await decrypt(pushSent[pushSent.length - 1].body, ph)).title, '⏸️ Morning summary paused');
+assert.equal(await morning(env, Malta(2026, 12, 16, 8)), 'paused');
 
 // A new VIEW_KEY (or none) cuts the old phone off: its subscription is dropped unused.
 for (const [label, e] of [['new view key', { ...baseEnv, VIEW_KEY: 'n'.repeat(32) }], ['no view key', { ...baseEnv, VIEW_KEY: undefined }]]) {
   env = e;
   kv.set('push', JSON.stringify([await bound(ph.sub)]));
-  kv.delete('sent'); kv.delete('sent:push');
+  kv.delete('sent:push');
   Date.now = () => Malta(2026, 12, 13, 7).getTime();
   await call('PUT', '/tasks', SYNC, JSON.stringify(tasks));
   pushSent.length = 0;
-  assert.equal(await morning(env, Malta(2026, 12, 13, 8)), 'sent', label);
+  assert.equal(await morning(env, Malta(2026, 12, 13, 8)), 'no phone', label);
   assert.equal(pushSent.length, 0, label);
   assert.equal(kv.get('push'), undefined, label);
 }
@@ -322,9 +339,9 @@ for (const [label, e] of [['new view key', { ...baseEnv, VIEW_KEY: 'n'.repeat(32
   const oj = await subtle.exportKey('jwk', other.privateKey);
   env = { ...baseEnv, VAPID_JWK: JSON.stringify({ kty: 'EC', crv: 'P-256', x: oj.x, y: oj.y, d: oj.d }) };
   kv.set('push', JSON.stringify([await bound(ph.sub)])); // tagged with the old VAPID key
-  kv.delete('sent'); kv.delete('sent:push');
+  kv.delete('sent:push');
   pushSent.length = 0;
-  assert.equal(await morning(env, Malta(2026, 12, 13, 8)), 'sent');
+  assert.equal(await morning(env, Malta(2026, 12, 13, 8)), 'no phone');
   assert.equal(pushSent.length, 0);
   assert.equal(kv.get('push'), undefined);
   // Re-subscribed under the new key, it's used again.
@@ -339,29 +356,44 @@ env = baseEnv;
 kv.set('push', JSON.stringify([ph.sub]));
 kv.delete('sent:push');
 pushSent.length = 0;
-assert.equal(await morning(env, Malta(2026, 12, 13, 10)), 'sent');
+assert.equal(await morning(env, Malta(2026, 12, 13, 10)), 'no phone');
 assert.equal(pushSent.length, 0);
 assert.equal(kv.get('push'), undefined, 'cleared');
 kv.set('push', 'not json');
 kv.delete('sent:push');
-assert.equal(await morning(env, Malta(2026, 12, 13, 10)), 'sent');
+assert.equal(await morning(env, Malta(2026, 12, 13, 10)), 'no phone');
 assert.equal(kv.get('push'), undefined, 'unreadable cleared');
 
-// POST /test reaches both channels and says how each went.
+// POST /test reaches the phone now and says how it went.
 env = baseEnv;
 kv.set('push', JSON.stringify([await bound(ph.sub)]));
 Date.now = () => Malta(2026, 12, 14, 7).getTime();
 await call('PUT', '/tasks', SYNC, JSON.stringify(tasks));
-ntfySent.length = 0; pushSent.length = 0;
+pushSent.length = 0;
 r = await call('POST', '/test', SYNC);
 got = await r.json();
 assert.equal(r.status, 200);
-assert.deepEqual(got.channels, { ntfy: 'sent', push: 'sent' });
-assert.equal(JSON.parse(await decrypt(pushSent[0].body, ph)).title.startsWith('🧪 '), true);
-pushStatus = 500; ntfyStatus = 500;
+assert.equal(got.sent, true);
+assert.match(got.title, /^(\d+ due today|Nothing due today)( · \d+ overdue)?$/); // /test uses the real clock
+assert.equal(got.message, undefined);
+assert.equal(JSON.parse(await decrypt(pushSent[0].body, ph)).title, `🧪 ${got.title}`);
+pushStatus = 500;
 r = await call('POST', '/test', SYNC);
 assert.equal(r.status, 502);
-pushStatus = 201; ntfyStatus = 200;
+assert.match((await r.json()).error, /push service answered 500/);
+pushStatus = 201;
+// ?dry=1 sends nothing.
+pushSent.length = 0;
+r = await call('POST', '/test?dry=1', SYNC);
+assert.equal(r.status, 200);
+assert.equal((await r.json()).sent, false);
+assert.equal(pushSent.length, 0);
+// No phone with notifications on: it says so.
+kv.delete('push');
+r = await call('POST', '/test', SYNC);
+assert.equal(r.status, 502);
+assert.equal((await r.json()).error, 'no phone has notifications on');
+kv.set('push', JSON.stringify([await bound(ph.sub)]));
 // The view key can't trigger sends.
 assert.equal((await call('POST', '/test', VIEW)).status, 401);
 

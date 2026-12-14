@@ -12,7 +12,7 @@ const VIEW = 'v'.repeat(32);
 const ORIGIN = 'https://dave-grech.github.io';
 const kv = new Map();
 const env = {
-  SYNC_KEY: SYNC, VIEW_KEY: VIEW, NTFY_TOPIC: 'x', ALLOWED_ORIGINS: ORIGIN,
+  SYNC_KEY: SYNC, VIEW_KEY: VIEW, ALLOWED_ORIGINS: ORIGIN,
   TODO: { get: async k => kv.get(k) ?? null, put: async (k, v) => { kv.set(k, v); }, delete: async k => { kv.delete(k); } }
 };
 const call = (method, path, key, body, e = env) => worker.fetch(new Request(`https://w.example${path}`, {
